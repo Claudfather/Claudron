@@ -5,7 +5,7 @@ status: current
 owner: chris
 tags: [contracts, integration, claudron]
 created: 2026-07-21
-updated: 2026-10-26
+updated: 2026-11-30
 ---
 
 # Integrating any agent with Claudron
@@ -48,12 +48,11 @@ pip install -e ./Claudron
 Both install a `claudron` entry point on `PATH`. Pin a tag for anything
 reproducible — `@main` tracks head and will move under you.
 
-**Minimum version: `0.3.0`** for everything described here — that release
-introduced the capability probe (`engine_version`) and removed the
-`CLAUDRON_VAULT` environment name. Confirm what you actually got by probing
-(next section) rather than trusting the pin. A consumer that must also support
-`0.2.x` should read [§Environment](../specs/CLI_CONTRACT.md#environment) first: on those
-versions there is no `engine_version` field and both environment names are read.
+The baseline version probe and single-address environment contract shipped in
+**0.3.0**. Later features declare their own capabilities. Use the probe below
+to identify the running engine and then check each capability your integration
+requires. For older configurations see
+[§Environment](../specs/CLI_CONTRACT.md#environment).
 
 ---
 
@@ -74,7 +73,7 @@ exit code, never on message text** — exit codes are contract
 |---|---|---|
 | **No CLI installed** | The process fails to start: `ENOENT` from `exec`, or shell exit **127**. Nothing on stdout. | No engine. Fall back to whatever you do without one — do not synthesize a vault path, and do not surface this as an error on every invocation. |
 | **CLI present, no vault** | Exit **3**, stdout empty, an explanation on stderr. | The engine exists but has no address. Either resolve a vault (below) or degrade. A configuration state, not a failure of the engine. |
-| **Engine ready** | Exit **0**, one JSON envelope on stdout with `ok: true`. | `data.engine_version` is the installed engine's version and `data.root` is the resolved vault. Guard any feature you need on the version. |
+| **Engine ready** | Exit **0**, one JSON envelope on stdout with `ok: true`. | `data.engine_version` identifies the running engine and `data.root` is the vault. Check `data.capabilities` for the features your integration needs. |
 
 ```bash
 # A probe that distinguishes all three states
@@ -404,8 +403,9 @@ bind an integration that ships its **own** capture prompt:
   `errors`, because nothing about the write failed. **Do not retry a write on a
   W108**: the note is there. When the warning says it is staged, the next `sync`
   commits it. When it says it is not (the stage failed, or the tree was
-  mid-surgery), stage it with git once the cause is gone: `sync` commits only
-  what the write door staged. And a vault that is not a git repository is
+  mid-surgery), stage the eligible note with `git add` once the cause is gone.
+  `sync` commits eligible staged paths, including manual staging. A vault
+  that is not a git repository is
   silent: no commit, no warning.
 
   `--no-commit` stages the note without committing it, for a caller batching

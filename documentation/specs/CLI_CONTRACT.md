@@ -5,7 +5,7 @@ status: current
 owner: chris
 tags: [contracts, cli, claudron]
 created: 2026-07-07
-updated: 2026-10-27
+updated: 2026-11-30
 ---
 
 # Claudron CLI Contract
@@ -136,18 +136,17 @@ yields a path wins, and a hit is never re-checked against a lower row.
 
 | # | Source | Kind | Behavior |
 |---|---|---|---|
-| 1 | `--vault PATH` | flag | Explicit; wins over everything. Accepted by every subcommand. |
+| 1 | `--vault PATH` | flag | Explicit starting point for commands that resolve a live vault. |
 | 2 | `CLAUDRON_VAULT_PATH` | env | **The canonical name.** What Claudlobby's composer emits per bot; what any integrator should set. |
 | 3 | walk up from CWD | discovery | Ascend from the working directory for a directory carrying the **`.claudron-vault` identity file** (VAULT-STRUCTURE.md), the way git ascends for `.git/`. A bare `_shared/` or `shared/` does not bind. |
 
-An explicit address (rows 1–2) also opens a vault that has a `_shared/` (or
-`shared/`) hub but no identity file yet — an address given on purpose is not a
-guess, and it is what lets `doctor --fix` migrate such a vault. A path that
-resolves but is neither is not a fallback — resolution stops and the command
-exits 3. When nothing resolves, `claudron` exits **3** with the no-vault
-message on stderr; when walk-up passed a vault that lacks only its identity
-file, the message names it and the command that migrates it
-(`claudron doctor --vault <path> --fix`).
+An explicit address (rows 1–2) starts discovery at that path and can bind the
+nearest marked ancestor. An unmarked legacy vault with a `_shared/` or
+`shared/` hub binds at the explicit path itself, so it can be migrated with
+`doctor --fix`. If discovery from the winning source finds no vault, the
+command exits **3** with a diagnostic on stderr. `init PATH`, `plug VAULT_PATH`,
+and `validate PATH` use their positional targets. Snapshot recall uses the
+exact explicit Git root and the selected commit's identity.
 
 > Breaking change (#183): walk-up bound any `_shared/` or `shared/`
 > before; it now binds only on the identity file.
@@ -168,6 +167,13 @@ straggler to `CLAUDRON_VAULT_PATH`.
   never consulted on an engine path, and is out of scope here.
 - Do not invent additional names. A new address source is a change to this
   table, PR'd here first (register rule R4).
+
+### Actor and audience
+
+`CLAUDRON_ACTOR` and then `BOT_NAME` supply the actor label for engine commit
+subjects, with `operator` as the fallback. `BOT_NAME` also suppresses the
+operator's about-me section in live recall. Deployment permissions govern file
+and Git access.
 
 ## Bridge file
 
@@ -275,7 +281,7 @@ contended: `R-capture-prompt`.
 
 ### Ordering, and the budget each brief owes
 
-- **`sync --pull` precedes `recall`.** Not an implementation detail: recall
+- **A bounded fast-forward-only pull precedes `recall`.** Recall
   reads the working tree, so recalling first briefs a second machine on state
   it already superseded. The engine also re-detects the vault after the pull —
   a pull can introduce whole tiers the pre-pull snapshot cannot see.
@@ -297,8 +303,8 @@ contended: `R-capture-prompt`.
   `--limit` of N is N notes per tier: a project's own notes reach the brief
   through its tier or not at all.
   - **Stated limit.** The cap holds given a `CONVENTIONS.md` within its own
-    budget (`SCHEMA.md` §W105). That block is the always-loaded layer and is
-    injected unconditionally — past W105's ceiling it can carry the brief over
+    budget (`SCHEMA.md` §W105). A reviewed conventions block is loaded before
+    relevance selection. Past W105's ceiling it can carry the brief over
     the cap on its own. The layers below it still degrade correctly (zero notes,
     no hint) rather than compounding. Recall will not silently drop the layer a
     vault declared always-loaded, so the conventions budget is **reported, not
@@ -455,7 +461,7 @@ SessionEnd has the shorter budget in its own section):
 <!-- doc-parity: HOOK_TIMEOUTS -->
 | Event | Bounded operation | Budget | On expiry |
 |---|---|---|---|
-| `session-start` | `sync --pull` | `2.0s` | Pull abandoned; the brief renders from local state. |
+| `session-start` | Fast-forward-only pull | `2.0s` | Pull abandoned; the brief renders from local state. |
 | `pre-compact` | none — noninjecting ownership claim | — | — |
 | `session-end` | Claude `sync --push` | `10.0s` | Push abandoned; local commits remain for a later successful push or scheduled/manual sync. |
 
@@ -521,12 +527,14 @@ vendor source; support for unobserved events is not promised by this snippet.
 
 ## Flags
 
-- `--vault PATH` and `--json` are accepted by every subcommand (implemented
-  via a shared parent parser — `claudron status --json` parses).
+- `--vault PATH` can precede the command. Commands that expose it in their
+  own help also accept it after the verb. Put `--json` after a command that
+  supports it, for example `claudron status --json`.
 - Vault resolution: see §Environment — the precedence-ordered table there is
   the one normative statement, and a doc-parity test pins it to the resolver.
-- Scoping: `--project NAME` / `--fleet NAME` where meaningful; they are
-  mutually exclusive wherever both exist.
+- Capture and new select one placement with `--project NAME` or
+  `--fleet NAME`. Lookup accepts both to select full-text fallback buckets.
+  The Tier A index still searches across the vault's eligible indexed tiers.
 
 ## Command groups (`--help` taxonomy)
 
@@ -537,7 +545,7 @@ vendor source; support for unobserved events is not promised by this snippet.
 | session | `recall`, `capture`, `sync`, `hooks` *(E2)* |
 | fleet | `fleet add`, `fleet list` |
 | integration | `plug`, `unplug`, `config`, `contract` |
-| curation | `promote` *(E5)* |
+| curation | `promote`, `review` |
 | harvest | `subjects`, `resolve`, `amend`, `revert-run` *(#200 §4)*, `tags` *(#200 §3)* |
 
 ## Command-specific contracts
@@ -567,12 +575,12 @@ vendor source; support for unobserved events is not promised by this snippet.
   `already up to date`. A clean run exits 0 with `ok: true` and no errors.
   Branch on `ok` or the exit code; `detail` is prose. `sync --check` is
   unaffected: every verdict exits 0 (§Exit codes).
-  **`sync` commits what the write door staged, and nothing else**
-  (VAULT-STRUCTURE.md). A staged file with a credential name or that is not a
+  **`sync` commits eligible staged paths**, including files staged with
+  `git add` (VAULT-STRUCTURE.md). A staged file with a credential name or that is not a
   vault file is unstaged and named in `detail`; so are the credential-named
   files that commits not yet pushed add or change, and that push does not run.
   `data.left_behind` names the first 20 files still uncommitted after its
-  commit (written outside the door), `data.left_behind_count` counts them all,
+  commit, `data.left_behind_count` counts them all,
   and `sync` prints them on stderr as `left behind: …` (the SessionEnd hook
   logs the same line). They are not `detail`, so they never fail a run. The
   vault's opt-in (`SYNC.yaml`, VAULT-STRUCTURE.md) adds the notes written
@@ -583,8 +591,8 @@ vendor source; support for unobserved events is not promised by this snippet.
   each listed directory git cannot list (its notes are not carried; the other
   directories' notes are).
   `data.commit_error` is set when a commit sync makes does not take (a failing
-  hook or signing step): git's message, then the files. Files the write door
-  staged stay staged for the next sync and are not in `left_behind`; opted-in
+  hook or signing step): git's message, then the files. Eligible pre-staged
+  paths stay staged for the next sync and are not in `left_behind`; opted-in
   notes go back out of the index and stay in `left_behind`. `sync` prints it on
   stderr as `commit failed: …` (the hook logs it too). It is not `detail`
   either, and is `""` otherwise.
@@ -763,6 +771,12 @@ vendor source; support for unobserved events is not promised by this snippet.
     reviewed (its own frontmatter says `maturity: verified` or `canonical`);
     when it is there but not reviewed, `conventions_unreviewed` is its
     vault-relative path (else `null`).
+    Project membership and relevance selection both apply lookup's default
+    expiry and status exclusions before routing or accounting for notes.
+    Ratified decisions remain eligible, subject to explicit expiry.
+    The JSON `unverified` entries retain the same body-derived `summary`
+    field as other results. Apply the brief's omission rule when rendering
+    them for an agent.
   - **The brief** renders `unverified` after everything reviewed, under its own
     header and a "never cite as fact" line, in whatever budget is left. Each line
     is title, type, maturity (or `unrated`), path and `source_url`; the body is
@@ -926,3 +940,81 @@ vendor source; support for unobserved events is not promised by this snippet.
   vault at hand, `"contract" in status --json → data.capabilities` says the same.
 - `init --adopt` — additionally backfills missing `updated` from file mtime
   (the one sanctioned mutation, at adoption time only).
+
+### Review worklist
+
+`claudron review [--json]` scans the vault's note tiers and the hub's
+`CONVENTIONS.md`. It skips the personal tier, person notes, paths through
+symlinks, root-level stray Markdown, and fleet composition and runtime trees
+outside their knowledge tiers. It performs no Git operations and leaves the
+vault and index alone.
+
+Gate on `"review-worklist" in data.capabilities` from `status --json` or
+`contract --json`. `data.items` is an array of
+`{path, tier, title, reasons}` in vault-relative path order. `title` is null
+where it cannot be obtained. `reasons` uses these values.
+
+| Reason | Meaning |
+| --- | --- |
+| `conflict_markers` | The file contains unresolved Git conflict markers. |
+| `unreadable` | The file cannot be read as UTF-8. |
+| `invalid_frontmatter` | The note has no frontmatter mapping, the mapping cannot be parsed, or it contains a collection-valued status or invalid expiry. |
+| `expired` | An explicit expiry date is before the current local date. |
+| `stale` | The note explicitly declares stale status. |
+| `missing_successor` | The note is superseded and lacks a usable successor reference. |
+
+Age-based counts remain available through `status`. Exit **1** with one
+`R001` error per item, **0** for an empty worklist, or **3** when the vault
+cannot resolve. Plain text findings go to stderr. The worklist includes
+metadata and reasons. Use `validate` for full schema diagnostics.
+
+### Snapshot recall
+
+```sh
+claudron recall --vault /path/to/vault --project api --at HEAD \
+  --as-of 2026-11-30 --json --compare-to HEAD~1
+```
+
+Gate on `"recall-snapshot" in data.capabilities` from `status --json` or
+`contract --json`. The mode requires explicit `--vault` at the exact
+Git root, `--project`, an eligibility date in `YYYY-MM-DD` form, and `--json`.
+It takes the usual optional `--query` and a positive `--limit`. The revision
+selects the committed files and the effective date selects the expiry rules
+applied to them. Project membership and pooled relevance follow live recall.
+Snapshot recall omits personal data and reads the selected revision's regular
+note blobs and structural markers. Working-tree files, symlinks, gitlinks,
+and dot-prefixed paths other than the vault and system markers do not supply
+snapshot content. Live recall can include hidden Markdown inside note tiers.
+
+`data` has two keys. `snapshot` is a receipt and `comparison` is null or
+`{baseline, changed}`. Both receipts use the same inputs and renderer.
+`changed` compares rendered bytes. Two different commits can produce the same
+brief, even when an underlying note changed.
+
+Each receipt contains `schema_version` and `renderer_version` (currently
+both 1), `engine_version`, full Git `commit`, `project`, `as_of`, `limit`,
+`query_sha256` (null without an explicit query), `brief_bytes`,
+`brief_sha256`, and ordered `sources`. Each source is `{path, blob, role}`
+with a vault-relative path, full blob ID, and one of `conventions`,
+`conventions-unreviewed`, `reviewed`, and `unverified`. These identify the
+rows the engine actually rendered after budgeting. Hints and rollup counts
+have no source row. The digest covers renderer output before the CLI adds a
+newline. Line endings are LF and text is encoded in UTF-8, with original
+non-UTF-8 filename bytes preserved on filesystems that support them.
+
+The command is offline and leaves the specified repository unchanged. It
+requires a committed vault-format 1–4 identity and hub, available Git objects,
+and UTF-8 content in the selected files. For a portable render the snapshot
+rejects case or Unicode-normalization path collisions, noncanonical spellings
+of reserved roots and knowledge tier directories, YAML aliases, YAML
+collection nesting beyond 32, and invalid Unicode or shapes in metadata.
+Each snapshot admits at most 20,000
+tree paths, 2 MiB per selected file, and 32 MiB of selected content, within
+the command's 30-second Git deadline. Usage errors and unknown revisions
+exit **2**. Unavailable repositories or objects, unsupported formats, and
+materialization or budget failures exit **3**. Errors use stderr and emit no
+partial receipt. Git may report an unresolvable bare object ID as an unknown
+revision. Retain the inputs you need to repeat the command, including
+the query itself. Paths and fingerprints can reveal information about the
+source vault. A receipt records the engine's rendering, while native agent
+delivery and use are observed at their own interfaces.

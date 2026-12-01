@@ -131,7 +131,7 @@ def _stamp(fm: dict) -> str:
 
 def _parse_doc(path: Path, tier: str) -> KnowledgeDoc | None:
     try:
-        text = path.read_text()
+        text = path.read_text(encoding="utf-8")
     except OSError:
         return None
     if has_conflict_markers(text):
@@ -210,7 +210,6 @@ def _link_target(value: str) -> str:
     return text.split("|", 1)[0].strip()
 
 
-_SECTION_RE = re.compile(r"^##[ \t]+(.+?)[ \t]*#*[ \t]*$")
 _FENCE_RE = re.compile(r"^[ \t]*(`{3,}|~{3,})")
 
 
@@ -238,8 +237,16 @@ def fenced_lines(lines: list[str]) -> set[int]:
 def section_headings(lines: list[str]) -> list[tuple[int, str]]:
     """``(line number, name)`` of each level-2 heading outside fenced code — the one section parser."""
     fenced = fenced_lines(lines)
-    return [(n, h.group(1)) for n, line in enumerate(lines)
-            if n not in fenced and (h := _SECTION_RE.match(line))]
+    headings = []
+    for n, line in enumerate(lines):
+        if n in fenced or len(line) < 4 or not line.startswith(("## ", "##\t")):
+            continue
+        body = line[3:].lstrip(" \t")
+        # Trim the closing hashes in one pass. Retain the legacy one-character
+        # capture for headings containing only spaces or hashes.
+        name = body.rstrip(" \t").rstrip("#").rstrip(" \t")
+        headings.append((n, name or body[:1] or line[-1:]))
+    return headings
 
 
 def note_sections(body: str) -> list[str]:
@@ -280,7 +287,7 @@ def _iter_indexable(vault: "Vault"):
     for base, tier in note_tiers(vault):
         for md in iter_markdown_files(base):
             try:
-                text = md.read_text()
+                text = md.read_text(encoding="utf-8")
             except OSError:
                 continue
             if has_conflict_markers(text):
@@ -530,17 +537,19 @@ def _score_body(query: str, doc: KnowledgeDoc) -> tuple[int, str]:
 
 
 def _is_excluded(
-    entry: dict, include_archived: bool = False, include_expired: bool = False
+    entry: dict, include_archived: bool = False, include_expired: bool = False,
+    *, as_of: date | None = None,
 ) -> bool:
     """True if this entry should be excluded from results."""
-    if not include_archived and entry.get("status", "active") in LOOKUP_EXCLUDED:
+    status = entry.get("status", "active")
+    if not include_archived and isinstance(status, str) and status in LOOKUP_EXCLUDED:
         return True
     if not include_expired:
         expires = entry.get("expires", "")
         if expires:
             try:
                 exp_date = date.fromisoformat(str(expires))
-                if date.today() > exp_date:
+                if (as_of or date.today()) > exp_date:
                     return True
             except (ValueError, TypeError):
                 pass
@@ -548,13 +557,15 @@ def _is_excluded(
 
 
 def _is_doc_excluded(
-    doc: KnowledgeDoc, include_archived: bool = False, include_expired: bool = False
+    doc: KnowledgeDoc, include_archived: bool = False, include_expired: bool = False,
+    *, as_of: date | None = None,
 ) -> bool:
     """Check exclusion for a parsed KnowledgeDoc (Tier B)."""
     return _is_excluded(
         {"status": doc.status, "expires": doc.expires},
         include_archived,
         include_expired,
+        as_of=as_of,
     )
 
 
@@ -572,6 +583,7 @@ def lookup(
     include_expired: bool = False,
     tier_b: bool = True,
     include_external: bool = False,
+    as_of: date | None = None,
 ) -> list[KnowledgeResult]:
     """Search vault knowledge. Returns ranked results.
 
@@ -585,6 +597,7 @@ def lookup(
     body scan. Hot-path callers (recall at every SessionStart) use it for
     implicit queries where an O(vault) scan would mostly be discarded.
     """
+    effective_day = as_of or date.today()
     index = ensure_index(vault)
 
     # ── Tier A: index-based scoring ──
@@ -592,7 +605,7 @@ def lookup(
     best_a_score = 0
 
     for entry in index.get("entries", []):
-        if _is_excluded(entry, include_archived, include_expired):
+        if _is_excluded(entry, include_archived, include_expired, as_of=effective_day):
             continue
         if entry.get("tier") == "personal" or entry.get("type") == "person":
             continue  # person notes are never search results (#200 §2), wherever one was put by hand
@@ -600,20 +613,28 @@ def lookup(
                 == "external":
             continue  # decided from the index, before the note is opened
         score, match_type = _score_index_entry(query, entry)
-        if score > 0:
-            best_a_score = max(best_a_score, score)
-            doc_path = vault.root / entry["path"]
-            doc = _parse_doc(doc_path, entry.get("tier", "shared"))
-            if doc is not None:
-                results.append(
-                    KnowledgeResult(doc=doc, score=score, match_type=match_type)
-                )
+        if score <= 0:
+            continue
+        doc_path = vault.root / entry["path"]
+        doc = _parse_doc(doc_path, entry.get("tier", "shared"))
+        # A warm index can still describe a note's old status or maturity.
+        # Check the file we will actually return before accepting its score.
+        if doc is None or doc.note_type == "person" or _is_doc_excluded(
+            doc, include_archived, include_expired, as_of=effective_day,
+        ):
+            continue
+        if not include_external and doc.trust == "external":
+            continue
+        best_a_score = max(best_a_score, score)
+        results.append(KnowledgeResult(doc=doc, score=score, match_type=match_type))
 
     # ── Tier B: full-text fallback ──
     if tier_b and best_a_score < TIER_A_THRESHOLD:
         result_by_path = {r.doc.source_path: r for r in results}
         for doc in _collect_all_docs(vault, project=project, fleet=fleet):
-            if _is_doc_excluded(doc, include_archived, include_expired) or doc.note_type == "person":
+            if doc.note_type == "person" or _is_doc_excluded(
+                doc, include_archived, include_expired, as_of=effective_day,
+            ):
                 continue
             score, match_type = _score_body(query, doc)
             if score > 0:
