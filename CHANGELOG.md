@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## [0.12.0] - 2026-11-30
+
 ### Added
 
 - `review` reports explicit lifecycle and integrity findings without touching Git or the index. Gate on `review-worklist`.
@@ -13,7 +15,6 @@
 - Lookup checks the current note's eligibility before accepting an indexed match, including when the index is warm.
 - Snapshot replay validates the text recall will parse and reports malformed metadata or noncanonical tier names without tracebacks. Receipts retain their binding to the original Git blobs.
 - The root documentation describes current sync staging, trust, vault topology, and integration behavior. The mission now centers on evidence-backed reuse and versioned corrections across runtimes.
-
 
 ## [0.11.1] - 2026-11-22
 

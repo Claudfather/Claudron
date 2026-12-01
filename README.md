@@ -15,11 +15,11 @@ For development, use `python -m pip install -e '.[dev]'` and run `python -m pyte
 For a reproducible released install, pin a [GitHub tag](https://github.com/Claudfather/Claudron/tags).
 
 ```bash
-python -m pip install 'git+https://github.com/Claudfather/Claudron.git@v0.11.1'
+python -m pip install 'git+https://github.com/Claudfather/Claudron.git@v0.12.0'
 ```
 
-Use a current checkout for the review and snapshot commands below until a
-release declares those features in `claudron contract --json`.
+Starting with `v0.12.0`, `claudron contract --json` reports
+the `review-worklist` and `recall-snapshot` capabilities.
 
 ## Quick start
 
