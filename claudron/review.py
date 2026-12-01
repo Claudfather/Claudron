@@ -60,19 +60,17 @@ def _assess(path: Path, effective_day: date, *, conventions: bool) -> tuple[str 
     status = fm.get("status")
     if isinstance(status, (list, dict, set)):
         return None, ["invalid_frontmatter"]
-    expires = None
+    reasons = []
     if "expires" in fm:
         expiry = fm["expires"]
         if not isinstance(expiry, (str, date)):
             return None, ["invalid_frontmatter"]
         try:
-            expires = date.fromisoformat(str(expiry))
+            if date.fromisoformat(str(expiry)) < effective_day:
+                reasons.append("expired")
         except ValueError:
             return None, ["invalid_frontmatter"]
 
-    reasons = []
-    if expires is not None and expires < effective_day:
-        reasons.append("expired")
     if status == "stale":
         reasons.append("stale")
     if status == "superseded" and not _has_successor(fm.get("superseded_by")):

@@ -110,7 +110,6 @@ def test_snapshot_uses_committed_objects_and_ignores_live_state_and_git_override
 
 
 def test_nested_scaffold_symlink_and_review_roles(repo):
-    put(repo, "_shared/knowledge/.gitkeep", "")
     put(repo, "system/.claudron-system", "")
     put(repo, "system/fleet/fleet.yaml", "name: fleet\n")
     nested = "system/fleet/shared/nested.md"

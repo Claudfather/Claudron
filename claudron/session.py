@@ -341,12 +341,11 @@ def render_brief_with_sources(
     )
     spent += count_tokens(header)
 
-    def _fit(reserve_hint: bool) -> list[tuple[str, str]]:
+    def _fit(reserve_hint: bool) -> list[str]:
         """Notes that fit, optionally holding back room for the hint."""
         budget = spent + (count_tokens(BRIEF_DISCOVERY_HINT) if reserve_hint else 0)
         kept = []
         for note in data["notes"]:
-            path = note["path"]
             # Every field on one line: a title (or any value) with line breaks
             # can't open a section of the brief.
             note = {**note, **{k: _one_line(note[k]) for k in ("title", "type", "summary", "path")}}
@@ -360,7 +359,7 @@ def render_brief_with_sources(
             cost = count_tokens(line)
             if budget + cost > BRIEF_TOKEN_BUDGET:
                 break
-            kept.append((line, path))
+            kept.append(line)
             budget += cost
         return kept
 
@@ -376,11 +375,12 @@ def render_brief_with_sources(
         lines = _fit(reserve_hint=False)
 
     if lines:
-        parts = [header, "\n".join(line for line, _ in lines)]
+        parts = [header, "\n".join(lines)]
         if with_hint:
             parts.append(BRIEF_DISCOVERY_HINT)
         sections.append("\n\n".join(parts))
-        sources.extend((path, "reviewed") for _, path in lines)
+        # `_fit` keeps a prefix of the notes, so its length names the sources.
+        sources.extend((note["path"], "reviewed") for note in data["notes"][:len(lines)])
         spent = count_tokens("\n\n".join(sections))
 
     block, paths = _unverified_block(data, BRIEF_TOKEN_BUDGET - spent)
@@ -403,7 +403,6 @@ def _unverified_block(data: dict, room: int) -> tuple[str, list[str]]:
     head = f"{UNVERIFIED_HEADER}\n\n{UNVERIFIED_NOTE}"
     spent = count_tokens(head)
     lines = []
-    paths = []
     for note in items:
         # Unreviewed text: one line each, so a title or URL can't open a section of its own.
         title, url, kind, path = (_one_line(note.get(k)) for k in ("title", "source_url", "type", "path"))
@@ -414,10 +413,10 @@ def _unverified_block(data: dict, room: int) -> tuple[str, list[str]]:
         if spent + count_tokens(line) > room:
             break
         lines.append(line)
-        paths.append(note["path"])
         spent += count_tokens(line)
     if not lines:
         return "", []
+    paths = [note["path"] for note in items[:len(lines)]]
     more = data.get("unverified_more", 0) + len(items) - len(lines)
     if more:
         lines.append(f"- … {more} more awaiting review")

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterator, Mapping
+from contextlib import closing
 from dataclasses import dataclass
 from datetime import date
 import hashlib
@@ -173,8 +174,7 @@ def _tree(git: _Git, commit: str) -> dict[bytes, _Entry]:
     modes = {b"040000": b"tree", b"100644": b"blob", b"100755": b"blob",
              b"120000": b"blob", b"160000": b"commit"}
     tree: dict[bytes, _Entry] = {}
-    stream = git.records(commit)
-    try:
+    with closing(git.records(commit)) as stream:
         for count, record in enumerate(stream, 1):
             if count > _MAX_PATHS:
                 raise SnapshotError(f"snapshot exceeds {_MAX_PATHS:,} Git tree paths")
@@ -192,8 +192,6 @@ def _tree(git: _Git, commit: str) -> dict[bytes, _Entry]:
                 if parent is None or not parent.directory:
                     raise SnapshotError("invalid snapshot Git tree topology")
             tree[name] = _Entry(mode, oid)
-    finally:
-        stream.close()
     return tree
 
 
@@ -429,7 +427,7 @@ def _validate_identity(target: Path, hub: str) -> None:
     if type(fmt) is not int or not 1 <= fmt <= 4:
         raise SnapshotError("unsupported committed vault format")
     name = identity.get("name")
-    if not isinstance(name, str) or not name.strip() or hub not in SHARED_MARKERS or identity.get("hub") != hub:
+    if not isinstance(name, str) or not name.strip() or identity.get("hub") != hub:
         raise SnapshotError("invalid committed vault identity")
 
 
@@ -451,9 +449,9 @@ def snapshot_recall(
         snapshot = _receipt(git, commit, project=project, as_of=as_of, query=query, limit=limit)
         comparison = None
         if baseline_commit is not None:
-            baseline = snapshot
-            if baseline_commit != commit:
-                baseline = _receipt(git, baseline_commit, project=project, as_of=as_of, query=query, limit=limit)
+            baseline = snapshot if baseline_commit == commit else _receipt(
+                git, baseline_commit, project=project, as_of=as_of, query=query, limit=limit,
+            )
             comparison = {
                 "baseline": baseline,
                 "changed": baseline["brief_sha256"] != snapshot["brief_sha256"],
