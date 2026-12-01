@@ -521,9 +521,9 @@ vendor source; support for unobserved events is not promised by this snippet.
 
 ## Flags
 
-- `--vault PATH` and `--json` can precede the command. Commands with the
-  respective shared parent parser accept them after the verb as well, for
-  example `claudron status --json`. See each command's help for its options.
+- `--vault PATH` can precede the command. Commands that expose it in their
+  own help also accept it after the verb. Put `--json` after a command that
+  supports it, for example `claudron status --json`.
 - Vault resolution: see §Environment — the precedence-ordered table there is
   the one normative statement, and a doc-parity test pins it to the resolver.
 - Capture and new select one placement with `--project NAME` or
@@ -973,8 +973,9 @@ It takes the usual optional `--query` and a positive `--limit`. The revision
 selects the committed files and the effective date selects the expiry rules
 applied to them. Project membership and pooled relevance follow live recall.
 Snapshot recall omits personal data and reads the selected revision's regular
-note blobs and structural markers. Working-tree files, symlinks, gitlinks and
-existing cache files do not supply snapshot content.
+note blobs and structural markers. Working-tree files, symlinks, gitlinks,
+and dot-prefixed paths other than the vault and system markers do not supply
+snapshot content. Live recall can include hidden Markdown inside note tiers.
 
 `data` has two keys. `snapshot` is a receipt and `comparison` is null or
 `{baseline, changed}`. Both receipts use the same inputs and renderer.
@@ -995,8 +996,9 @@ non-UTF-8 filename bytes preserved on filesystems that support them.
 The command is offline and leaves the specified repository unchanged. It
 requires a committed vault-format 1–4 identity and hub, available Git objects,
 and UTF-8 content in the selected files. For a portable render the snapshot
-rejects case or Unicode-normalization path collisions, YAML aliases, YAML
-collection nesting beyond 32, and invalid values in consumed metadata fields.
+rejects case or Unicode-normalization path collisions, noncanonical spellings
+of reserved roots and knowledge tier directories, YAML aliases, YAML
+collection nesting beyond 32, and invalid Unicode or shapes in metadata.
 Each snapshot admits at most 20,000
 tree paths, 2 MiB per selected file, and 32 MiB of selected content, within
 the command's 30-second Git deadline. Usage errors and unknown revisions

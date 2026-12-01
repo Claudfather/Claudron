@@ -47,6 +47,30 @@ def _conventions(vault: Path) -> None:
     )
 
 
+@pytest.mark.parametrize("lifecycle", ["status: current\nexpires: 2026-11-29", "status: superseded"])
+def test_warm_index_rechecks_live_note_eligibility(vault_dir, lifecycle):
+    from datetime import date
+
+    from claudron.vault import detect
+
+    path = vault_dir / "_shared" / "knowledge" / "warm-note.md"
+    title = "Warm index retirement"
+    note = (
+        f"---\ntitle: {title}\ntype: knowledge\nstatus: current\nmaturity: verified\n"
+        "created: 2026-11-01\n---\nCurrent guidance.\n"
+    )
+    path.write_text(note)
+    vault = detect(vault_dir)
+
+    def selected():
+        return recall(vault, query=title, as_of=date(2026, 11, 30))["notes"]
+
+    assert [entry["title"] for entry in selected()] == [title]
+    assert [entry["title"] for entry in selected()] == [title]  # warm the freshness cache
+    path.write_text(note.replace("status: current", lifecycle))
+    assert selected() == []
+
+
 def _reviewed(vault: Path) -> Path:
     """Mark every note with frontmatter reviewed. The brief carries only reviewed notes as
     context, and the tests that call this are about tiers, order, budget and shape, not trust."""

@@ -46,6 +46,7 @@ _SCALAR_FIELDS = (
 )
 _SCALAR_TYPES = (str, int, float, bool, date, type(None))
 _OID = re.compile(rb"(?:[0-9a-f]{40}|[0-9a-f]{64})")
+_SURROGATE = re.compile(r"[\ud800-\udfff]")
 
 
 class SnapshotError(Exception):
@@ -246,6 +247,8 @@ def _load_metadata(raw: str, label: str) -> object:
         for event in yaml.parse(raw):
             if isinstance(event, yaml.AliasEvent):
                 raise SnapshotError(f"snapshot {label} contains a YAML alias")
+            if isinstance(event, yaml.ScalarEvent) and _SURROGATE.search(event.value):
+                raise SnapshotError(f"snapshot {label} contains invalid Unicode")
             if isinstance(event, yaml.CollectionStartEvent):
                 depth += 1
                 if depth > _MAX_YAML_DEPTH:
@@ -300,7 +303,9 @@ def _write_batch(
         contents = output[start:end]
         text = contents.decode("utf-8")
         if path in notes:
-            _validate_note(text)
+            # The recall readers use universal newlines. Validate that same
+            # text while preserving the bytes and ID of the committed blob.
+            _validate_note(text.replace("\r\n", "\n").replace("\r", "\n"))
         with (target / os.fsdecode(path)).open("xb") as materialized:
             materialized.write(contents)
         cursor = end + 1
@@ -325,18 +330,22 @@ def _write_blobs(
         _write_batch(git, target, entries, sizes, batch, notes)
 
 
-def _committed_hub(entries: Mapping[bytes, _Entry]) -> str:
+def _fold_name(name: bytes) -> str:
+    return unicodedata.normalize("NFD", os.fsdecode(name).casefold())
+
+
+def _committed_hub(entries: Mapping[bytes, _Entry]) -> tuple[str, set[str]]:
     folded_paths: set[str] = set()
+    reserved_roots = (*SHARED_MARKERS, "projects")
     for name in entries:
-        path = os.fsdecode(name)
-        folded = unicodedata.normalize("NFD", path.casefold())
-        if folded in folded_paths or (folded in SHARED_MARKERS and path not in SHARED_MARKERS):
+        folded = _fold_name(name)
+        if folded in folded_paths or (folded in reserved_roots and name != os.fsencode(folded)):
             raise SnapshotError("snapshot Git tree contains a filesystem name collision")
         folded_paths.add(folded)
     for hub in SHARED_MARKERS:
         entry = entries.get(os.fsencode(hub))
         if entry is not None and entry.directory:
-            return hub
+            return hub, folded_paths
     raise SnapshotError("snapshot requires a committed vault with a recognized shared hub")
 
 
@@ -346,7 +355,7 @@ def _receipt(
     from .session import recall, render_brief_with_sources
 
     entries = {name: entry for name, entry in _tree(git, commit).items() if not _excluded(name)}
-    hub = _committed_hub(entries)
+    hub, folded_paths = _committed_hub(entries)
     markers = {name: entry for name, entry in entries.items() if entry.regular and _marker(name)}
     identity = os.fsencode(IDENTITY_FILE)
     if identity not in markers:
@@ -372,6 +381,8 @@ def _receipt(
         conventions_name = os.fsencode(conventions)
         tiers = {os.fsencode(base.relative_to(target))
                  for base, tier in note_tiers(vault) if tier != "personal"}
+        if any(name not in entries and _fold_name(name) in folded_paths for name in tiers):
+            raise SnapshotError("snapshot Git tree contains a noncanonical knowledge tier name")
         # note_tiers reads the discovered fleet/system maps from Vault. Other
         # directories come from the committed topology.
         notes = {
@@ -389,6 +400,13 @@ def _receipt(
         brief, sources = render_brief_with_sources(data, conventions_path=conventions)
 
     rendered = brief.encode("utf-8", errors="surrogateescape")
+    try:
+        source_rows = [
+            {"path": path, "blob": notes[os.fsencode(path)].oid.decode("ascii"), "role": role}
+            for path, role in sources
+        ]
+    except KeyError:
+        raise SnapshotError("snapshot source path does not match its committed Git name") from None
     return {
         "schema_version": 1,
         "renderer_version": 1,
@@ -403,10 +421,7 @@ def _receipt(
         ),
         "brief_bytes": len(rendered),
         "brief_sha256": hashlib.sha256(rendered).hexdigest(),
-        "sources": [
-            {"path": str(path), "blob": notes[os.fsencode(path)].oid.decode("ascii"), "role": role}
-            for path, role in sources
-        ],
+        "sources": source_rows,
     }
 
 
@@ -457,7 +472,7 @@ def snapshot_recall(
                 "changed": baseline["brief_sha256"] != snapshot["brief_sha256"],
             }
         return {"snapshot": snapshot, "comparison": comparison}
-    except UnicodeDecodeError:
+    except UnicodeError:
         raise SnapshotError("snapshot selected content is not valid UTF-8") from None
     except (OSError, RuntimeError):
         raise SnapshotError("cannot materialize the committed snapshot") from None

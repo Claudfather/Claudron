@@ -239,6 +239,8 @@ def test_raw_filename_bytes_are_preserved_or_materialization_fails_safely(repo):
 
 @pytest.mark.parametrize("metadata", [
     "title: 123",
+    r'title: "Bad \uD800"',
+    r'tags: ["Bad \uDC80"]',
     'title: !!int ""',
     "title: !!timestamp wrong",
     "status: [active]",
@@ -253,6 +255,24 @@ def test_snapshot_refuses_unsafe_note_metadata(repo, metadata):
     with pytest.raises(snapshot.SnapshotError, match="snapshot note") as exc:
         receipt(repo, query="alpha")
     assert exc.value.exit_code == 3
+
+
+def test_snapshot_validates_cr_only_frontmatter(repo):
+    put(repo, PROJECT_NOTE, b"---\rtitle: 123\r---\rbody\r")
+    commit(repo)
+    with pytest.raises(snapshot.SnapshotError, match="snapshot note title must be text") as exc:
+        receipt(repo)
+    assert exc.value.exit_code == 3
+
+
+def test_snapshot_excludes_hidden_notes_that_live_recall_sees(repo):
+    hidden = "projects/alpha/.topics/probe.md"
+    put(repo, hidden, note("Hidden note"))
+    put(repo, PROJECT_NOTE, note("Visible note"))
+    commit(repo)
+    live = recall(detect(repo), project="alpha", as_of=AS_OF, include_personal=False)
+    assert {item["path"] for item in live["notes"]} == {hidden, PROJECT_NOTE}
+    assert [item["path"] for item in receipt(repo)["snapshot"]["sources"]] == [PROJECT_NOTE]
 
 
 def test_snapshot_accepts_legacy_relation_wikilinks_and_timestamp_metadata(repo):
@@ -275,6 +295,23 @@ def test_snapshot_requires_canonical_raw_hub(repo):
     (repo / "_shared").rename(repo / "_SHARED")
     commit(repo)
     with pytest.raises(snapshot.SnapshotError, match="filesystem name collision") as exc:
+        receipt(repo)
+    assert exc.value.exit_code == 3
+
+
+def test_snapshot_refuses_noncanonical_project_root(repo):
+    put(repo, "Projects/alpha/old.md", note("Reviewed"))
+    commit(repo)
+    with pytest.raises(snapshot.SnapshotError, match="filesystem name collision") as exc:
+        receipt(repo)
+    assert exc.value.exit_code == 3
+
+
+def test_snapshot_refuses_noncanonical_fleet_knowledge_tier(repo):
+    put(repo, "fleet/fleet.yaml", "name: fleet\n")
+    put(repo, "fleet/Shared/old.md", note("Reviewed"))
+    commit(repo)
+    with pytest.raises(snapshot.SnapshotError, match="noncanonical knowledge tier") as exc:
         receipt(repo)
     assert exc.value.exit_code == 3
 

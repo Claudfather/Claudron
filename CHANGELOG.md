@@ -10,6 +10,8 @@
 ### Fixed
 
 - Project recall applies lookup's default expiry and status exclusions before assembling the brief. Ratified decisions remain eligible unless explicitly expired.
+- Lookup checks the current note's eligibility before accepting an indexed match, including when the index is warm.
+- Snapshot replay validates the text recall will parse and reports malformed metadata or noncanonical tier names without tracebacks. Receipts retain their binding to the original Git blobs.
 - The root documentation describes current sync staging, trust, vault topology, and integration behavior. The mission now centers on evidence-backed reuse and versioned corrections across runtimes.
 
 

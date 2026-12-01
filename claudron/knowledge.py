@@ -613,14 +613,20 @@ def lookup(
                 == "external":
             continue  # decided from the index, before the note is opened
         score, match_type = _score_index_entry(query, entry)
-        if score > 0:
-            best_a_score = max(best_a_score, score)
-            doc_path = vault.root / entry["path"]
-            doc = _parse_doc(doc_path, entry.get("tier", "shared"))
-            if doc is not None:
-                results.append(
-                    KnowledgeResult(doc=doc, score=score, match_type=match_type)
-                )
+        if score <= 0:
+            continue
+        doc_path = vault.root / entry["path"]
+        doc = _parse_doc(doc_path, entry.get("tier", "shared"))
+        # A warm index can still describe a note's old status or maturity.
+        # Check the file we will actually return before accepting its score.
+        if doc is None or doc.note_type == "person" or _is_doc_excluded(
+            doc, include_archived, include_expired, as_of=effective_day,
+        ):
+            continue
+        if not include_external and doc.trust == "external":
+            continue
+        best_a_score = max(best_a_score, score)
+        results.append(KnowledgeResult(doc=doc, score=score, match_type=match_type))
 
     # ── Tier B: full-text fallback ──
     if tier_b and best_a_score < TIER_A_THRESHOLD:
