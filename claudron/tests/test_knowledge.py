@@ -16,12 +16,20 @@ from claudron.knowledge import (
     index_entry,
     load_index,
     lookup,
+    section_headings,
 )
 
 _NOTE = (
     "---\ntitle: {title}\ntype: knowledge\nstatus: current\nowner: c\n"
     "created: 2026-01-01\n---\n\n# {title}\n"
 )
+
+
+def test_section_headings_preserve_long_internal_whitespace():
+    title = "Deployment" + " " * 12_000 + "policy"
+    assert section_headings([f"## {title} ###", "## ###", "##  "]) == [
+        (0, title), (1, "#"), (2, " "),
+    ]
 
 
 class TestNestedSystemUnion:

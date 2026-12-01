@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "claudron"
 version = "0.11.1"
-description = "Markdown-based knowledge engine for Claude Code agent fleets"
+description = "Portable Markdown knowledge engine for people and agents"
 authors = [{ name = "Chris Rogers" }]
 readme = "README.md"
 requires-python = ">=3.10"

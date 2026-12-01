@@ -7,10 +7,10 @@ seam — what belongs where inside the package, and what must never land here.
 
 - **Engine modules** (`engine`, `knowledge`, `schema`, `structure`, `vault`, `graph`, `session`,
   `sync`, `locking`, `promote`, `doctor`, `amend`, `runs`, `subjects`, `tags`, `ops`, `navigation`,
-  `contract`) never print — stdout/stderr belong to `cli.py` per
+  `contract`, `review`, `snapshot`) never print — stdout/stderr belong to `cli.py` per
   `documentation/specs/CLI_CONTRACT.md` (§Channels is load-bearing: hooks inject stdout verbatim).
-- **Every note write goes through `engine.py`** — `new`, `capture`, and any future door share one
-  validate/dedup/index path. A second write path is a boundary bug.
+- **Programmatic content writes use the guarded write engine.** `capture` and `amend` share the
+  guarded edit path. `new` is the operator scaffold and supports an explicit overwrite.
 - **`hooks.py` holds the selected agent CLI adapters** of the session-loop contract: fail-open (exit 0,
   nothing on stdout, log to `.claudron/hooks.log`), budget-bounded, and **never consumer-naming** —
   deferral/claiming is declared config per the contract, not a sniff of a sibling's install tree.
@@ -21,8 +21,8 @@ seam — what belongs where inside the package, and what must never land here.
 
 - Consumer names or tree-shapes (no "is clauDNA installed?", no Claudlobby directory walks) —
   consumers declare themselves via contract env/config.
-- `fleet.yaml` parsing — Claudlobby owns it; the engine sees fleets only as vault directories
-  (`<fleet>/fleet.yaml` is a *marker*, never parsed).
+- Fleet configuration parsing belongs to Claudlobby. The engine uses `fleet.yaml` as a discovery
+  marker. The legacy `fleet add` CLI writes a compatibility scaffold.
 - Skill/procedure content or delivery — clauDNA's.
 - A new dependency — PyYAML-only is a ratified identity.
 

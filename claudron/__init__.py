@@ -1,4 +1,4 @@
-"""Claudron — standalone knowledge engine for Claude Code.
+"""Claudron — standalone knowledge engine for people and agents.
 
 Public API::
 
@@ -56,6 +56,8 @@ CAPABILITIES: tuple[str, ...] = (
     "contract",     # `contract --json`: the machine-readable contract consumers mirror (claudron.contract)
     "subject-filing",  # resolve's `exact`/`tier`/`--project`/`--alias`; amend's `expect_trust` + refusal envelope
     "declared-root",  # plug/unplug/config --root PATH: the bridge file's consumer root, never walked for (#243)
+    "review-worklist",  # review: read-only lifecycle and note findings
+    "recall-snapshot",  # recall --at: a receipt for a committed snapshot
 )
 
 from .vault import Vault, detect

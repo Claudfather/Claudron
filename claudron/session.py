@@ -14,9 +14,10 @@ from __future__ import annotations
 
 import os
 import re
+from datetime import date
 from pathlib import Path
 
-from .knowledge import KnowledgeDoc, fenced_lines, lookup, walk_knowledge_tier
+from .knowledge import KnowledgeDoc, _is_doc_excluded, fenced_lines, lookup, walk_knowledge_tier
 from .schema import MATURITY_VALUES, count_tokens, has_conflict_markers, is_reviewed, parse_note, vocab_value
 from .vault import PERSONAL_HUB, Vault
 
@@ -110,6 +111,8 @@ def recall(
     project: str | None = None,
     query: str | None = None,
     limit: int = 5,
+    as_of: date | None = None,
+    include_personal: bool = True,
 ) -> dict:
     """Assemble the recall data: conventions + project notes + relevant
     shared notes. Pure data; rendering/budgeting lives in render_brief.
@@ -124,11 +127,12 @@ def recall(
     session-boundary callers need hooks.session_start_brief, which owns the
     pull-before-recall ordering the acceptance test depends on.
     """
+    effective_day = as_of or date.today()
     conventions = None
     conventions_unreviewed = None
     conv_path = vault.shared / "CONVENTIONS.md"
     if conv_path.is_file():
-        text = conv_path.read_text()
+        text = conv_path.read_text(encoding="utf-8")
         # Quarantine applies here too: CONVENTIONS.md is outside the tier
         # walker (always loaded, not retrieved), so the parse-time guard never
         # sees it — without this check a conflicted CONVENTIONS.md would
@@ -142,7 +146,7 @@ def recall(
             else:
                 conventions_unreviewed = str(conv_path.relative_to(vault.root))
 
-    me = _quoted_me(_about_me(vault))
+    me = _quoted_me(_about_me(vault)) if include_personal else None
 
     notes: list[dict] = []
     unverified: list[dict] = []
@@ -160,8 +164,10 @@ def recall(
     # Project tier: membership, not relevance — most recently updated first.
     if project and project in vault.projects:
         # A person note put here by hand (W109) is still never a recall result (#200 §2).
-        docs = [d for d in walk_knowledge_tier(vault.projects[project], f"project:{project}")
-                if d.note_type != "person"]
+        docs = (
+            doc for doc in walk_knowledge_tier(vault.projects[project], f"project:{project}")
+            if doc.note_type != "person" and not _is_doc_excluded(doc, as_of=effective_day)
+        )
         entries = sorted(
             (_entry(doc, vault) for doc in docs),
             key=lambda e: e["updated"],
@@ -183,7 +189,7 @@ def recall(
         shared_added = 0
         # Overfetch: the floor and project-dedup drop some candidates.
         for result in lookup(
-            terms, vault, limit=limit * 2, tier_b=query is not None,
+            terms, vault, limit=limit * 2, tier_b=query is not None, as_of=effective_day,
             include_external=True,  # external drafts are routed to their own block, not dropped
         ):
             if result.score < RECALL_ABSTENTION_FLOOR:
@@ -293,13 +299,23 @@ def render_brief(data: dict) -> str:
 
     Presentation transforms live here, not in recall(): --json consumers
     get the authentic data (incl. the conventions body's own H1)."""
+    brief, _ = render_brief_with_sources(data)
+    return brief
+
+
+def render_brief_with_sources(
+    data: dict, *, conventions_path: str | None = None,
+) -> tuple[str, list[tuple[str, str]]]:
+    """Render the brief and identify the committed-note rows that fit."""
     sections: list[str] = []
+    sources: list[tuple[str, str]] = []
     spent = 0
 
     if data.get("conventions_unreviewed"):
         block = (f"_({_one_line(data['conventions_unreviewed'])} is not shown until it is reviewed: "
                  "a person sets `maturity: verified` in its frontmatter.)_")
         sections.append(block)
+        sources.append((data["conventions_unreviewed"], "conventions-unreviewed"))
         spent += count_tokens(block)
 
     if data["conventions"]:
@@ -311,6 +327,8 @@ def render_brief(data: dict) -> str:
         if body:
             block = f"## Vault conventions\n\n{body}"
             sections.append(block)
+            if conventions_path is not None:
+                sources.append((conventions_path, "conventions"))
             spent += count_tokens(block)
 
     if data.get("me"):
@@ -361,16 +379,19 @@ def render_brief(data: dict) -> str:
         if with_hint:
             parts.append(BRIEF_DISCOVERY_HINT)
         sections.append("\n\n".join(parts))
+        # `_fit` keeps a prefix of the notes, so its length names the sources.
+        sources.extend((note["path"], "reviewed") for note in data["notes"][:len(lines)])
         spent = count_tokens("\n\n".join(sections))
 
-    block = _unverified_block(data, BRIEF_TOKEN_BUDGET - spent)
+    block, paths = _unverified_block(data, BRIEF_TOKEN_BUDGET - spent)
     if block:
         sections.append(block)
+        sources.extend((path, "unverified") for path in paths)
 
-    return "\n\n".join(sections)
+    return "\n\n".join(sections), sources
 
 
-def _unverified_block(data: dict, room: int) -> str:
+def _unverified_block(data: dict, room: int) -> tuple[str, list[str]]:
     """The Unverified section, after everything trusted, in whatever room is left.
 
     It never displaces a trusted line: it is built from what the budget has
@@ -378,7 +399,7 @@ def _unverified_block(data: dict, room: int) -> str:
     """
     items = data.get("unverified") or []
     if not items:
-        return ""
+        return "", []
     head = f"{UNVERIFIED_HEADER}\n\n{UNVERIFIED_NOTE}"
     spent = count_tokens(head)
     lines = []
@@ -394,8 +415,9 @@ def _unverified_block(data: dict, room: int) -> str:
         lines.append(line)
         spent += count_tokens(line)
     if not lines:
-        return ""
+        return "", []
+    paths = [note["path"] for note in items[:len(lines)]]
     more = data.get("unverified_more", 0) + len(items) - len(lines)
     if more:
         lines.append(f"- … {more} more awaiting review")
-    return head + "\n\n" + "\n".join(lines)
+    return head + "\n\n" + "\n".join(lines), paths

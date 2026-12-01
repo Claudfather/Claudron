@@ -34,29 +34,33 @@ If you are a human opening a vault for the first time:
 ## Directory contract
 
 ```
-<vault>/                       # ONE git repo per tenant. On a Claudlobby deployment
-                               #   the vault IS the gitignored local/ dir; a clone of
-                               #   the same repo lives on the operator's workstation.
+<vault>/                       # one Git repository per tenant
   _shared/                     # vault-wide knowledge hub. "shared/" is also accepted.
-    CONVENTIONS.md             #   always-injected standing facts (<=120 tokens — SCHEMA.md)
-    knowledge/                 #   the four note types (taxonomy owned by SCHEMA.md)
+    CONVENTIONS.md             #   reviewed standing facts (<=120 tokens, see SCHEMA.md)
+    knowledge/                 #   note-filing directories (see SCHEMA.md)
     decisions/
     runbooks/
     planning/
       active/  completed/      #   human filing split
     entity/  concept/  project/  practice/   # the memory homes (SCHEMA.md §Memory homes), one level per kind
   _personal/                   # the operator's personal tier (#200 §2): not shared across fleets
-    person/                    #   person notes live only here; person/me.md is always injected
+    person/                    #   person notes live only here; reviewed person/me.md can appear in operator briefs
   projects/<repo>/             # the operator's personal, per-repo notes (roadmap D4)
-  <fleet>/                     # a fleet — a flat, root-level dir marked by fleet.yaml
+  <fleet>/                     # a root-level fleet overlay marked by fleet.yaml
     fleet.yaml                 #   fleet config. Claudlobby writes it; Claudron never parses it.
-    .env  .gitignore           #   fleet secrets + fleet-local ignores (claudron fleet add writes both; never committed)
+    .env  .gitignore           #   fleet secrets (ignored) and fleet-local ignore rules (trackable)
     library/  voices/          #   Claudlobby overlay content
-    shared/                    #   this fleet's knowledge — the same four note types as _shared/
+    shared/                    #   this fleet's knowledge, using the shared taxonomy
       knowledge/  decisions/  runbooks/  planning/{active,completed}/
     runtime/                   #   generated bot dirs — gitignored within the vault
-  _packs/<name>/               # subscribed packs, read-only (E6)
-  .claudron-vault              # the vault's IDENTITY file — committed (see below)
+  <system>/                    # optional system container
+    .claudron-system           #   marks this directory as a system
+    shared/                    #   system-wide notes
+    <fleet>/                   #   one level of nested fleet overlays
+      fleet.yaml               #     fleet marker and config
+      shared/                  #     fleet notes
+  _packs/<name>/               # reserved for packs (E6)
+  .claudron-vault              # the vault identity file, committed
   .claudron/                   # Claudron's derived index — gitignored, disposable, never hand-edited
   .gitignore                   # vault-root ignores (see below; claudron init writes this)
 ```
@@ -67,10 +71,10 @@ The tree is normative. Beyond what its comments state:
   employer's systems, another person's data) is a **separate vault**, never a
   directory inside this one.
 - **`.claudron-vault` is the vault's identity** (#183). A committed YAML
-  dotfile at the root, the sibling of `.claudron-system`:
+  dotfile at the vault root:
 
   ```yaml
-  claudron: 2      # the vault format — an int; `claudron doctor` migrates it forward
+  claudron: 4      # the vault format — an int; `claudron doctor` migrates it forward
   name: <vault>    # the vault's name (its directory name when created)
   hub: _shared     # the hub directory: `_shared`, or legacy `shared`
   ```
@@ -79,13 +83,19 @@ The tree is normative. Beyond what its comments state:
   `_shared/` or `shared/` no longer binds on its own, so a stray `~/shared`
   cannot make `$HOME` a vault, and `$HOME` binds only if it carries the file. A
   fleet overlay or a `.claudron-system` container never binds, file or not. An
-  **explicit** address (`--vault`, `CLAUDRON_VAULT_PATH`) still opens a vault
-  that lacks the file, so it can be migrated. The file holds identity and format
-  only — never machine-specific values, fleet config or derived data. `init`
-  writes it; `claudron doctor --fix` adds it to an older vault (migration
-  `m001`). `_shared/` (or legacy `shared/`) remains the knowledge hub.
-- **Fleets are discovered structurally** — `_scan_vault` treats any root-level
-  dir containing a `fleet.yaml` as a fleet. There is no `fleets/` nesting layer.
+  **explicit** address (`--vault`, `CLAUDRON_VAULT_PATH`) can also open the
+  addressed directory as a legacy root if it has a hub and lacks the identity
+  file. Otherwise resolution walks up from the addressed path looking for an
+  identity root. Legacy recognition applies to the starting directory only.
+  The file holds identity and format. `init` writes it and `claudron doctor
+  --fix` adds it to an older vault through migration `m001`. The hub is
+  `_shared/` or legacy `shared/`.
+- **Fleets are discovered structurally.** A root child with `fleet.yaml` is
+  a flat overlay. A root child with `.claudron-system` is a system container.
+  Its immediate children with `fleet.yaml` are nested overlays. Fleet lookup
+  uses bare names across both layouts. Use globally unique fleet names. A flat
+  overlay wins over a nested overlay of the same name. Use Claudlobby for new
+  composition. `claudron fleet add` remains a legacy scaffold.
 - **Bridge file.** A `.claudron` *file* (distinct from the `.claudron/` index
   *dir*) may sit at a consumer's root: `claudron plug` writes it there (and
   `claudron config` reads it) to point the consumer's checkout at the vault — a
@@ -105,17 +115,14 @@ The tree is normative. Beyond what its comments state:
   trackable. Nothing the engine commits takes a file with such a
   name, however it was staged, and `sync` does not push a commit that adds or
   changes one.
-- **`sync` commits what the write door staged, and nothing else.** A door
-  write that is not committed at once (`--no-commit`, a commit that failed,
-  `new`, `index --navigation`, `fleet add`, `init --adopt` in a repository of
-  its own) is staged, and the next `sync` commits it. A file written around
-  the door, by hand or by any process, stays on disk uncommitted until a person
-  commits it with git; each `sync` names such files (`left_behind`). When
-  sync's own commit does not take, it names git's message instead
-  (`commit_error`), and the staged files stay staged for the next sync. A staged
-  file that is neither a note (`*.md`) nor a vault file (`.gitignore`,
-  `.gitkeep`, `.claudron-vault`, `fleet.yaml`, `TAGS.yaml`), or that has a
-  credential name, is unstaged and named instead of committed.
+- **`sync` can commit eligible Git index entries from any staging source.**
+  This includes door writes staged for later and eligible paths staged by a
+  person or another process. Ordinary unstaged changes remain on disk and are
+  reported as `left_behind`, except for the committed directory opt-in below.
+  If sync's commit fails, it reports `commit_error` and leaves eligible paths
+  staged for retry. The staged allowlist covers notes (`*.md`) and vault files
+  (`.gitignore`, `.gitkeep`, `.claudron-vault`, `fleet.yaml`, `TAGS.yaml`).
+  Sync unstages and reports entries outside the allowlist and credential paths.
 - **A vault can opt directories in.** `paths:` in the hub's `SYNC.yaml`
   (`_shared/SYNC.yaml`) lists vault-relative directories whose notes (`*.md`)
   `sync` commits even when they were written around the door, in a commit of
@@ -128,8 +135,8 @@ The tree is normative. Beyond what its comments state:
   credential-named file, a symbolic link (a tracked link that is deleted travels
   as a deletion), or a note that is reviewed (`maturity` verified or canonical)
   on disk or in its last commit, so a reviewed note, and any change to one,
-  still goes through the door. A note it cannot read (on disk or in its last
-  commit) stays on disk, left behind, and `sync` reports it. A listed
+  is excluded from this opt-in. Manually staged changes use the Git index
+  route above. A note it cannot read (on disk or in its last commit) stays on disk, left behind, and `sync` reports it. A listed
   directory that git cannot list (a NUL in its path) opts nothing in: `sync`
   reports it, and the notes of the other directories still
   travel. A `SYNC.yaml`
@@ -176,15 +183,15 @@ What *kind* of knowledge belongs where:
 | Tier | Where | Holds |
 |---|---|---|
 | bot memory | a bot's private `memory/` | a single bot's private, unshared working state |
-| project | `projects/<repo>/` | the operator's personal, per-repo notes (ranked highest in a query) |
-| fleet | `<fleet>/shared/` | knowledge scoped to one fleet's mission |
+| project | `projects/<repo>/` | the operator's personal, per-repo notes |
+| fleet | `<fleet>/shared/` or `<system>/<fleet>/shared/` | knowledge scoped to one fleet's mission |
+| system | `<system>/shared/` | knowledge scoped to one marked system |
 | vault-wide | `_shared/` | knowledge true across the whole tenant (cross-fleet) |
-| personal | `_personal/` | the operator's `person` notes (SCHEMA.md §Memory homes), and `person/me.md`, injected into the operator's briefs; not a fleet's. The engine indexes it (so `subjects`/`resolve` see it) and leaves it out of a bot's brief (`BOT_NAME`); a deployment read-denies the path for bots too |
+| personal | `_personal/` | the operator's `person` notes (SCHEMA.md §Memory homes). `subjects` and `resolve` can see indexed entries. Reviewed `person/me.md` can appear in operator briefs. Set `BOT_NAME` for bot sessions and use deployment access controls for filesystem isolation |
 
-- **Scope is chosen by location** — the directory you write to *is* the
-  visibility declaration; there is deliberately no `scope:` / `visibility:`
-  frontmatter field in v1.
-- **The note taxonomy is identical across tiers** —
+- **Location declares the intended scope.** The engine derives tiers from
+  the directory. Deployments manage access separately.
+- **The shared note taxonomy applies across shared tiers** —
   `knowledge/decisions/runbooks/planning` mean the same thing everywhere
   (`SCHEMA.md`).
 - **Knowledge rises, never sideways** — a finding is promoted up when it earns
@@ -224,16 +231,20 @@ so any agent filing here meets the boundary in-context.
 - **Never hardcode the `_shared/` path.** Consumers reach the hub through
   Claudron's resolution (`Vault.shared`), not a literal path — which is what keeps
   the hub's name cheap to change.
-- **Merge + precedence.** A query returns the union of `_shared/`, the operator's
-  `projects/` notes, and fleet notes, ranked by tier priority (`_tier_rank` / `_TIER_RANK`,
-  module-level in `claudron/knowledge.py`) — the top three
-  `project > fleet > shared` of the precedence `SCHEMA.md` §Wikilinks applies to
-  link ambiguity.
-- **Single-tenant pooling is intended.** Because one vault = one tenant, a query
-  pools across fleets and can surface the operator's personal `projects/` notes —
-  recall is fleet-blind today. That is the desired "one hub" behavior, not a leak;
-  true separation is a separate vault (see the directory contract). Fleet-scoped
-  recall, should a fleet ever need isolation, is specced conditionally in P3.
+- **Tier A** indexes shared taxonomy directories, projects, fleet shared
+  directories, system shared directories, the personal tier, and eligible
+  unrecognized root directories (`other:`). Lookup excludes the personal
+  tier and person notes. Indexed lookup pools candidates across projects and
+  fleets, with tier precedence used after trust and match score.
+- **Tier B** scans shared taxonomy directories, a recognized project when
+  specified or all projects otherwise, the specified fleet's shared directory
+  when recognized, and eligible unrecognized root directories. System shared
+  directories and the personal tier are outside fallback scope. Fleet
+  `library/`, `voices/`, and `runtime/` are outside both search tiers.
+- **Recall pools indexed knowledge within the tenant.** The project named for
+  recall also gets a direct project-membership lookup. Directory placement
+  guides retrieval. Use separate vaults for tenant isolation and deployment
+  access controls for filesystem permissions.
 
 Two mechanisms resolve a vault; the contract governs both:
 
@@ -260,10 +271,10 @@ Knowledge rises on the ladder E5 designs (`05_lifecycle.md`):
 bot memory/  ->  <fleet>/shared/  ->  _shared/  ->  pack (E6)
 ```
 
-Reproduced here as the *model*; `05_lifecycle.md` owns the *mechanism* and the
-ladder's canonical form. **Interim:** until E5's `claudron promote` ships,
-promotion is manual — `claudron capture --fleet <name>` to file at a tier, or
-`git mv` to move a note up.
+Scope promotion is manual. Use `claudron capture --fleet <name>` to file
+at a fleet tier, or move the reviewed file with `git mv` when it earns
+broader scope. `claudron promote` changes the note's maturity and records
+review provenance in place. The pack step remains demand-gated.
 
 ## Related
 
