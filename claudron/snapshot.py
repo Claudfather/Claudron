@@ -409,7 +409,7 @@ def _receipt(
         raise SnapshotError("snapshot source path does not match its committed Git name") from None
     return {
         "schema_version": 1,
-        "renderer_version": 1,
+        "renderer_version": 2,
         "engine_version": __version__,
         "commit": commit,
         "project": project,

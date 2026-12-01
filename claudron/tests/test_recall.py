@@ -615,3 +615,22 @@ class TestSummary:
         brief = render_brief(recall(detect(vault_dir), project="webapp"))
         (line,) = [ln for ln in brief.splitlines() if "**Long note**" in ln]
         assert SUMMARY_CUT_MARK + " `projects/webapp/long.md`" in line
+
+
+class TestAboutMeBudget:
+    """The about-me budget counts the block as every consumer gets it (#172): the quoted lines
+    joined, rounded once, as the brief's cap and W105 count their text. Counted a line at a time,
+    each rounded up on its own and without its quote or line break, both shapes below summed to
+    exactly the budget and were kept whole, so the block rendered at 128 and 134."""
+
+    @pytest.mark.parametrize(("count", "width", "kept"), [(8, 37, 7), (12, 25, 10)])
+    def test_the_quoted_block_is_counted_whole(self, count: int, width: int, kept: int):
+        from claudron.session import ME_TOKEN_BUDGET, _quoted_me
+
+        lines = [f"{n:02d}" + "x" * (width - 2) for n in range(count)]
+        assert sum(count_tokens(line) for line in lines) == ME_TOKEN_BUDGET  # the per-line count kept them all
+        block, _, notice = _quoted_me("\n".join(lines)).partition("\n\n")
+        assert count_tokens(block) <= ME_TOKEN_BUDGET, f"the block counts {count_tokens(block)}"
+        assert block == "\n".join(f"> {line}" for line in lines[:kept])  # the most whole lines that fit
+        assert count_tokens(f"{block}\n> {lines[kept]}") > ME_TOKEN_BUDGET  # one more would not
+        assert f"over its {ME_TOKEN_BUDGET}-token budget" in notice

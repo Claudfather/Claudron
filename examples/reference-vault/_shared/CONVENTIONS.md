@@ -4,7 +4,7 @@ maturity: verified
 
 # Vault conventions
 
-- Timezone: America/New_York. Maintainer: chris.
+- Timezone: America/New_York.
 - One file per topic; update or supersede, never duplicate.
 - Wikilink related notes at write time: `[[Title]]`.
 - Agent captures enter as `maturity: draft`; humans promote.

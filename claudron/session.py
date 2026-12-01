@@ -230,7 +230,8 @@ def recall(
 
 #: The always-injected "about me" note (#200 §2): the personal tier's ``person/me.md``.
 ME_NOTE = Path(PERSONAL_HUB) / "person" / "me.md"
-#: Its budget inside the brief, in whole lines (never cut mid-line), like CONVENTIONS.md's.
+#: Its budget inside the brief, in whole lines (never cut mid-line), like CONVENTIONS.md's, counted on the
+#: quoted lines joined: the block as every consumer gets it (#172).
 ME_TOKEN_BUDGET = 120
 #: An ATX heading as CommonMark reads one: up to three spaces of indent, an optional closing run of `#`.
 _ATX_HEADING = re.compile(r"^ {0,3}(#{1,6})(?:[ \t]+(.*?))?(?:[ \t]+#+)?[ \t]*$")
@@ -278,6 +279,8 @@ def _about_me(vault: Vault) -> str | None:
 def _quoted_me(me: str | None) -> str | None:
     """The about-me note as every consumer gets it (``recall --json``'s ``me``, the brief's block):
     within its budget by whole lines, quoted line by line, with a notice when the budget cut it.
+    The budget counts the quoted lines joined, as they are returned, rounded once: the way the
+    brief's cap, the Unverified block and W105 count their text (#172).
 
     Quoted so whatever the note holds (an unclosed fence, a setext underline, a heading) closes with
     the quote: it can never open a section of the brief, or swallow one, wherever it is rendered.
@@ -285,16 +288,19 @@ def _quoted_me(me: str | None) -> str | None:
     if not me:
         return None
     lines = me.splitlines()
-    kept, cost = [], 0
+
+    def quote(part: list[str]) -> str:
+        return "\n".join(f"> {ln}" if ln.strip() else ">" for ln in part)
+
+    kept: list[str] = []
     for line in lines:
-        if cost + count_tokens(line) > ME_TOKEN_BUDGET:
+        if count_tokens(quote([*kept, line])) > ME_TOKEN_BUDGET:
             break
         kept.append(line)
-        cost += count_tokens(line)
     cut = len(kept) < len(lines)
     while cut and kept and kept[-1].startswith("**") and kept[-1].endswith("**"):
         kept.pop()  # never end on a label whose content was cut
-    quoted = "\n".join(f"> {ln}" if ln.strip() else ">" for ln in kept)
+    quoted = quote(kept)
     notice = (f"_(the about-me note is over its {ME_TOKEN_BUDGET}-token budget: "
               f"shorten {ME_NOTE.as_posix()})_") if cut else ""
     return "\n\n".join(part for part in (quoted, notice) if part) or None

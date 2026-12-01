@@ -991,8 +991,8 @@ snapshot content. Live recall can include hidden Markdown inside note tiers.
 `changed` compares rendered bytes. Two different commits can produce the same
 brief, even when an underlying note changed.
 
-Each receipt contains `schema_version` and `renderer_version` (currently
-both 1), `engine_version`, full Git `commit`, `project`, `as_of`, `limit`,
+Each receipt contains `schema_version` (currently 1) and `renderer_version`
+(currently 2), `engine_version`, full Git `commit`, `project`, `as_of`, `limit`,
 `query_sha256` (null without an explicit query), `brief_bytes`,
 `brief_sha256`, and ordered `sources`. Each source is `{path, blob, role}`
 with a vault-relative path, full blob ID, and one of `conventions`,
