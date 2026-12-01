@@ -280,7 +280,9 @@ deliberately reversing issue #4.
 
 Recall reads the hub's **CONVENTIONS.md** directly. A nonempty reviewed body
 is eligible for the brief and has a **120-token** section budget. W105 warns
-above 160 tokens.
+above 160 tokens. A token here is the engine's proxy, `schema.count_tokens`: the
+text's UTF-8 bytes over 2.5, rounded up, so 120 tokens is 300 bytes of body
+and 160 is 400.
 
 **Tenancy, scope, consumption, and promotion** are specified in
 `VAULT-STRUCTURE.md`, this section's directory sibling.
