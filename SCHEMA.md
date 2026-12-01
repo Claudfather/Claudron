@@ -28,8 +28,10 @@ should trust it* (roadmap decision D11):
   *unrated* — ranking treats it as neutral, between `draft` and `verified`.
 
 A note can be `maturity: canonical` and `status: superseded` at the same
-time: it was the trusted answer, and something newer replaced it. Search
-ranks on both axes and follows `superseded_by` to the successor.
+time. It was the trusted answer, and something newer replaced it. Default
+lookup and automatic recall exclude superseded notes.
+Use `lookup --include-archived` to search them explicitly. Use the
+`superseded_by` wikilink to point readers to a successor.
 
 The axes never share live vocabulary in newly authored notes: **trust-
 draftness is always `maturity: draft`, never `status: draft`** — except for
@@ -56,15 +58,20 @@ read class:
 spaced: `Draft`, `draft ` and `DRAFT` are one value. Promoting a note
 (`claudron promote`) makes it trusted whatever its origin.
 
-**Reviewed** means `maturity: verified` or `canonical`, and it is the bar for
-what a session is handed and for what an edit may change. The session brief
-carries a note as context, the about-me note, and `CONVENTIONS.md` only once
-they are reviewed (`CONVENTIONS.md` says so in its own frontmatter; `init`
-writes it that way); every other note recall finds is listed as awaiting
-review. A reviewed note takes an edit (`capture --update`, `amend`) only when
-the user asserted it.
-What each command does with each class is `documentation/specs/CLI_CONTRACT.md` (§lookup /
-recall). Harvested drafts written before `source_type: session` existed carry
+**Reviewed** means `maturity: verified` or `canonical`. Reviewed notes can
+supply automatic context. Eligible unreviewed notes, including authored
+unrated notes, appear in the unverified list. A reviewed
+`CONVENTIONS.md` can supply its body in the brief. An unreviewed
+`CONVENTIONS.md` supplies only a review hint. The operator's `person/me.md`
+must also be reviewed to appear.
+
+Changing a reviewed note through `capture --update` or `amend` requires a
+user assertion. `capture --update` uses `--asserted-by user`. A fact
+amendment uses `evidence.asserted_by: user` and an alias amendment uses
+`asserted_by: user`.
+
+See the [CLI contract](documentation/specs/CLI_CONTRACT.md) for lookup and recall
+behavior. Harvested drafts written before `source_type: session` existed carry
 the tag `origin:session-harvest` instead; `claudron doctor --fix` (migration
 m003) moves them to the field.
 
@@ -98,9 +105,9 @@ only the lines that keep the shape.
 
 Eleven types: the six memory homes (§Memory homes; `decision` is one of them), `knowledge` and `runbook` (kept, no migration), and the document axis — `plan`, `audit`, `review`. Procedural content — skills, slash commands, agent-executable
 how-tos — is **out of scope by design**: it belongs in clauDNA
-(PROJECT_MISSION.md:25, "the schema makes the distinction enforceable").
+([Project mission](PROJECT_MISSION.md)).
 There is deliberately no `skill` type, and `validate` warns (W103) on
-skill-shaped notes. A runbook is referential operational knowledge (*what we
+skill-shaped `knowledge` and `runbook` notes. A runbook is referential operational knowledge (*what we
 know about operating X*); a skill is an executable procedure (*how an agent
 does X*). When in doubt: if an agent is meant to *execute* it, it's clauDNA's.
 
@@ -120,8 +127,7 @@ frontmatter and are skipped by every note walk — index, search, *and*
 validation:** `README.md`, `INDEX.md` (navigation), and `CLAUDE.md` (Claude Code
 directory guidance, e.g. `projects/CLAUDE.md`). They are never indexed, ranked,
 or error-flagged as broken notes. `CONVENTIONS.md` is a near-cousin — skipped by
-index/search but *budget-checked* by validation, because it is the always-injected
-layer. The skip set is `schema.NON_NOTE_FILES` (plus `CONVENTIONS.md`), closed for
+index/search and budget-checked by validation because recall reads it directly. The skip set is `schema.NON_NOTE_FILES` (plus `CONVENTIONS.md`), closed for
 the 0.x line.
 
 **`INDEX.md` is additionally a GENERATED file** (engine 0.5.0, `claudron index
@@ -166,7 +172,7 @@ from file mtime), `tags` (list of strings).
 | `aliases` | list | Alternate titles for search and wikilink resolution |
 | `maturity` | `draft \| verified \| canonical` | Trust axis (see above) |
 | `confidence` | `stated \| high \| medium \| speculation` | Author's confidence in the content (recommended for agent writes; may become required once the write chokepoint enforces it for free) |
-| `expires` | ISO date | Review trigger — **never** a deletion trigger. Past-`expires` notes enter the review queue (E5) |
+| `expires` | ISO date | Dates before the effective day exclude the note from default lookup and automatic recall and qualify it for the review worklist. The file is retained |
 | `source_url` | string | Provenance / dedup key for ingested content |
 | `source_type` | `url \| file \| inline \| session` | How the content arrived; `session` is text distilled from a session transcript. `url` and `session` drafts are withheld from default reads (§Reads) |
 | `slug` | string | Explicit slug override; defaults to the kebab-case filename stem |
@@ -174,7 +180,7 @@ from file mtime), `tags` (list of strings).
 | `supersedes` | wikilink | This note replaces that one |
 | `superseded_by` | wikilink | The successor; terminal pointer — set it instead of deleting |
 | `schema_version` | int | Stamped by write paths at creation (`1`); survives index rebuilds |
-| `promoted_by` / `promoted_at` | string / ISO date | Reserved for E5 promotion provenance |
+| `promoted_by` / `promoted_at` | string / ISO date | Actor and local date stamped by `promote` when maturity changes |
 | `links` / `repos` | list | clauDNA house-style carry-overs; indexed, not interpreted |
 
 Unknown fields are preserved and ignored (forward compatibility); `validate`
@@ -207,12 +213,11 @@ Notes on the vocabulary:
 - The knowledge/runbook enums are claudlobby's (`current|stale|superseded`)
   **plus `archived`** — a deliberate superset addition across all types, not
   verbatim adoption.
-- `stale` is valid, first-class, and auto-enters the E5 review queue.
-- **Terminal ≠ hidden.** Terminal statuses are excluded from default search
-  *except `ratified`*: a ratified decision is exempt from staleness checks
-  but must always remain searchable — it is the most authoritative note in
-  the vault. (Implementation: two constants, `STALENESS_DONE` includes
-  `ratified`, `LOOKUP_EXCLUDED` does not.)
+- `stale` qualifies a note for the local `review` worklist. Age-based TTL findings appear in `status`.
+- By default, lookup and automatic recall exclude `superseded`, `archived`,
+  and `completed` notes. `ratified` decisions remain searchable and are
+  exempt from age-based staleness checks. `lookup --include-expired`
+  includes notes past their explicit expiry.
 - Type default when `status` is absent: `current` for knowledge/runbook,
   `draft` for decision/plan/audit/review.
 
@@ -228,8 +233,8 @@ time).
 3. slug (explicit `slug` field, else kebab-case filename stem)
 
 Ambiguity — two notes resolve for the same target — goes to the
-higher-priority tier (`project > fleet > shared > pack`); `validate` warns
-(W104) on cross-tier title/alias collisions.
+higher-priority tier (`project > fleet > shared > pack > system > other`).
+`validate` warns (W104) on cross-tier title/alias collisions.
 
 **Unresolved links are valid.** They mark wanted-but-unwritten notes and are
 reported by `claudron links`, never errored. Literal `[[` inside code
@@ -244,7 +249,7 @@ within that shape.
 ```
 <vault>/
   _shared/                  # cross-cutting tier ("shared/" also accepted)
-    CONVENTIONS.md          # always-loaded conventions + standing facts (≤120 tokens)
+    CONVENTIONS.md          # reviewed standing facts (≤120 tokens)
     knowledge/
     decisions/
     runbooks/
@@ -256,11 +261,14 @@ within that shape.
     project/<kind>/
     practice/<kind>/
   _personal/                # the operator's personal tier
-    person/<kind>/          #   person notes live only here; person/me.md is always injected
+    person/                 #   reviewed person/me.md can appear in operator briefs
   projects/<repo>/          # per-repo tier
   <fleet>/                  # fleet overlay (marked by fleet.yaml)
     shared/{knowledge,decisions,runbooks,planning/{active,completed}}
-  _packs/<name>/            # subscribed packs (E6)
+  <system>/                 # optional marked system (see VAULT-STRUCTURE.md)
+    shared/                 # system knowledge
+    <fleet>/shared/         # nested fleet knowledge
+  _packs/<name>/            # reserved for packs (E6)
   .claudron/                # derived index
 ```
 
@@ -270,23 +278,27 @@ not the subdirectory — is the machine-readable activity state. The
 claudlobby/clauDNA). Vault-level planning became a walked content tier in E1,
 deliberately reversing issue #4.
 
-**CONVENTIONS.md** is special: injected unconditionally into session briefs
-(E2), so its body is budgeted at **≤120 tokens** (W105 above 160 — 33%
-grace). Everything else earns injection through relevance.
+Recall reads the hub's **CONVENTIONS.md** directly. A nonempty reviewed body
+is eligible for the brief and has a **120-token** section budget. W105 warns
+above 160 tokens.
 
 **Tenancy, scope, consumption, and promotion** are specified in
 `VAULT-STRUCTURE.md`, this section's directory sibling.
 
 ## Validation
 
-`claudron validate [PATH]` — no arg: detected vault; directory: that
-subtree; file: that note. Never mutates. Two tiers:
+`claudron validate [PATH]` checks the detected vault, a supplied subtree,
+or a supplied file. It is read-only by default. Use `doctor --fix` for
+supported repairs and migrations. `validate --fix` applies legacy
+structural fixes to the whole vault.
+
+Two validation tiers:
 
 - **Lenient** (default): the adoption posture. Pre-existing content warns;
   only structural breakage errors (E001/E002/E004).
-- **Strict** (`--strict`; automatic for `claudron new` output and all
-  engine/MCP writes): the authoring contract. Everything below marked
-  *strict* errors.
+- **Strict** (`--strict`): the authoring contract for new notes. In-place
+  edits such as `capture --update` and `amend` use lenient validation for
+  existing notes.
 
 Findings are stable structs — the machine carrier of this catalog:
 
@@ -295,9 +307,9 @@ Findings are stable structs — the machine carrier of this catalog:
  "line": 4, "message": "…"}
 ```
 
-`--json` output is the standard envelope with `errors`/`warnings` arrays of
-exactly these objects. Warnings do not affect the exit code (warnings → 0,
-errors → 1).
+`--json` output uses the standard envelope with these objects in
+`errors` and `warnings` and counts in `data.errors` and `data.warnings`.
+Warnings do not affect the exit code (warnings → 0, errors → 1).
 
 ### Error catalog — closed for the 0.x line
 
@@ -329,8 +341,9 @@ those pass. Strings must satisfy `date.fromisoformat`. Anything else
 input crashes the validator.
 
 The skill-shape heuristic (W103) is deliberately narrow: frontmatter
-containing `allowed-tools`, `argument-hint`, or `user-invocable`, or a first
-body heading of `Usage`/`Invocation`, on a `knowledge`/`runbook` note.
+containing `allowed-tools`, `argument-hint`, or `user-invocable`, or a
+Markdown body heading starting with `Usage` or `Invocation`, on a
+`knowledge` or `runbook` note.
 Imperative steps alone never trigger it — runbooks are supposed to contain
 those.
 
@@ -362,20 +375,18 @@ takes, unchanged. Every home is a type.
   `owned_by`, `supersedes`, `related` — each a frontmatter list of
   wikilinks, indexed. The generated `INDEX.md` nests a note under the note it
   is `part_of` (within one directory).
-- **`person` is stricter, enforced at every door:** a person note lives only
-  in the personal tier `_personal/person/` (never `_shared/` or a fleet; W109
-  flags one placed by hand anywhere else, or another type placed there);
-  `capture` writes one only with `asserted_by: user`, and every edit of one
-  (`capture --update`, `amend`'s facts and aliases), by type or by place, needs
-  the user's assertion too. `new` writes only the empty skeleton. Person notes
-  are never `lookup`/`recall` results: the index knows them (so `subjects`
-  sees them), search does not. `_personal/person/me.md` is
-  injected into the operator's session briefs (`## About me`, budgeted like
-  `CONVENTIONS.md`, quoted line by line so nothing in it can open or swallow a section of the brief, its sections as bold labels) only when it is **trusted** —
-  a captured draft speaks for nobody until a person promotes it — must be
-  typed `person`, and is never injected into a bot's session (`BOT_NAME` set:
-  a bot deployment must set it). No evaluative claims about a person is a rule
-  for the writer: the engine runs no model to judge it.
+- **`person` has additional placement and content rules.** File person notes
+  in `_personal/person/`. W109 flags a person note elsewhere or another type
+  in that directory. `capture` requires a user assertion when creating or
+  updating a person note, as does `amend` when editing by type or path.
+  `new` writes an empty skeleton. The index keeps person notes for discovery
+  through `subjects`. Lookup and ordinary recall selection omit them.
+  A reviewed note typed `person` at `_personal/person/me.md` can appear in
+  the operator's brief under **About me**. The renderer budgets that section
+  separately, quotes each line, and renders its headings as bold labels.
+  Recall omits the section in snapshot mode or when `BOT_NAME` is set.
+  Set `BOT_NAME` for bot sessions. Writers are responsible for avoiding
+  evaluative claims about a person.
 - A vault extends kinds freely (they are open); extending homes waits for
   `pack.yaml` v1 (§pack.yaml). A new home is justified only by different
   time semantics, sections or policy; otherwise it is a kind.

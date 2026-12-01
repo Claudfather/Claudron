@@ -395,3 +395,81 @@ class TestBriefBudgetEdges:
         assert len(out.split()) > BRIEF_TOKEN_BUDGET  # the gap, stated
         assert "Recalled context" not in out  # but notes degrade to nothing
         assert BRIEF_DISCOVERY_HINT not in out
+
+
+def test_project_freshness_filters_before_limits(empty_vault):
+    from claudron.vault import detect
+
+    project = empty_vault / "projects" / "widget"
+    project.mkdir(parents=True)
+    for title, note_type, status, maturity, updated, expires in [
+        ("replacement", "decision", "ratified", "verified", "2026-01-01", None),
+        ("authored", "knowledge", "current", "draft", "2026-01-02", None),
+        ("expired", "knowledge", "current", "verified", "2026-02-01", "2026-02-01"),
+        ("superseded", "knowledge", "superseded", "verified", "2026-03-01", None),
+        ("superseded-external", "knowledge", "superseded", "draft", "2026-04-01", None),
+        ("expired-external", "knowledge", "current", "draft", "2026-05-01", "2026-02-01"),
+    ]:
+        expiry = f"expires: {expires}\n" if expires else ""
+        source = "source_type: url\n" if title.endswith("-external") else ""
+        (project / f"{title}.md").write_text(
+            f"---\ntitle: {title}\ntype: {note_type}\nstatus: {status}\nmaturity: {maturity}\n"
+            f"updated: {updated}\n{expiry}{source}---\n\n{title} fact.\n",
+            encoding="utf-8",
+        )
+
+    data = recall(detect(empty_vault), project="widget", limit=2)
+    assert [note["title"] for note in data["notes"]] == ["replacement"]
+    assert [note["title"] for note in data["unverified"]] == ["authored"]
+    assert data["unverified_more"] == 0
+
+
+def test_effective_day_shared_by_membership_and_lookup(empty_vault):
+    from datetime import date
+
+    from claudron.vault import detect
+
+    project = empty_vault / "projects" / "atlas"
+    project.mkdir(parents=True)
+    shared = empty_vault / "_shared" / "knowledge"
+    for base, name, title, heading in (
+        (project, "membership", "Member note", None),
+        (shared, "indexed", "Atlas lookup", None),
+        (shared, "heading", "Heading result", "pineapple"),
+    ):
+        (base / f"{name}.md").write_text(
+            f"---\ntitle: {title}\ntype: knowledge\nstatus: current\nmaturity: verified\n"
+            "updated: 2026-01-01\nexpires: 2026-02-01\n---\n"
+            + (f"\n## {heading}\n" if heading else "\n")
+            + "A reviewed finding.\n",
+            encoding="utf-8",
+        )
+
+    vault = detect(empty_vault)
+    same_day = date(2026, 2, 1)
+    next_day = date(2026, 2, 2)
+    assert [item["title"] for item in recall(vault, project="atlas", as_of=same_day)["notes"]] == [
+        "Member note", "Atlas lookup",
+    ]
+    assert recall(vault, project="atlas", as_of=next_day)["notes"] == []
+    assert [item["title"] for item in recall(vault, query="pineapple", as_of=same_day)["notes"]] == [
+        "Heading result",
+    ]
+    assert recall(vault, query="pineapple", as_of=next_day)["notes"] == []
+
+
+def test_personal_omission_preserves_live_bot_rule(empty_vault, monkeypatch):
+    from claudron.vault import detect
+
+    path = empty_vault / "_personal" / "person" / "me.md"
+    path.parent.mkdir(parents=True)
+    path.write_text(
+        "---\ntitle: Me\ntype: person\nmaturity: verified\n---\n\nI prefer UTF-8.\n",
+        encoding="utf-8",
+    )
+    vault = detect(empty_vault)
+    monkeypatch.delenv("BOT_NAME", raising=False)
+    assert "I prefer UTF-8." in recall(vault)["me"]
+    assert recall(vault, include_personal=False)["me"] is None
+    monkeypatch.setenv("BOT_NAME", "test-bot")
+    assert recall(vault)["me"] is None

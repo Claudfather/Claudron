@@ -1,6 +1,6 @@
 # Claudron
 
-Markdown-based knowledge engine for Claude Code agent fleets. Vaults are directories of markdown files with YAML frontmatter, searched via a two-tier strategy (frontmatter index + full-text fallback).
+Portable Markdown knowledge engine for people and agents. Vaults are directories of markdown files with YAML frontmatter, searched via a two-tier strategy (frontmatter index + full-text fallback).
 
 ## Ecosystem boundary
 
@@ -15,8 +15,10 @@ Agent behavior is clauDNA's; fleet composition and policy are Claudlobby's. The 
 - **The engine never knows a consumer by name.** No sniffing sibling install trees or tree shapes;
   consumers declare themselves via the contract (env, bridge file). If a change needs
   "is clauDNA/Claudlobby present?", it needs a declared setting instead.
-- **Referential only.** No `skill` type, no executable procedures in the vault — that boundary is
-  schema-enforced (`SCHEMA.md` §Note types, W103).
+- **Referential only.** The schema has no `skill` type. W103 warns on skill-shaped
+  `knowledge` and `runbook` notes. Executable agent procedures belong in clauDNA.
+- **Legacy fleet scaffolding.** Keep the existing `claudron fleet add` interface for
+  compatibility. Claudlobby owns new fleet composition.
 - **Placement test** (one line): does it operate on knowledge or promise how knowledge is
   consumed? → here. Steers an agent → clauDNA; wires a fleet → Claudlobby. Full algorithm:
   `documentation/decisions/005-claudfather-boundary-separation.md` §10.3.
@@ -24,8 +26,8 @@ Agent behavior is clauDNA's; fleet composition and policy are Claudlobby's. The 
 ## Working on this repo
 
 ```bash
-pip install -e '.[dev]'
-pytest
+python -m pip install -e '.[dev]'
+python -m pytest
 ```
 
 ## Package structure
@@ -41,6 +43,8 @@ claudron/
   structure.py    # Vault directory-structure validation (VAULT-STRUCTURE.md)
   graph.py        # Wikilink graph: related, links, HTML render
   session.py      # Session loop: recall + the injectable brief
+  review.py      # Local lifecycle and note-integrity worklist
+  snapshot.py    # Revision-pinned recall evidence from local Git objects
   sync.py         # Git leg: commit, off-tree integrate, push, quarantine
   hooks.py        # Agent CLI lifecycle adapters (fail-open)
   locking.py      # flock + atomic writes (the write-safety floor)
@@ -60,14 +64,14 @@ claudron/
 
 ## Key concepts
 
-- **Vault** -- directory carrying the `.claudron-vault` identity file, with a `_shared/` (or `shared/`) hub. Detection walks up from CWD like git walks up for `.git/`, binding only on the identity file; an explicit `--vault` also opens an older vault without one, so `claudron doctor --fix` can migrate it.
+- **Vault** -- directory carrying the `.claudron-vault` identity file, with a `_shared/` (or `shared/`) hub. Detection walks up from the working directory or explicit starting path to an identity root. An explicitly addressed legacy root with a hub can open without an identity so `claudron doctor --fix` can migrate it.
 - **Tier A** -- `.claudron/index.json` frontmatter cache. Cheap title/tag matching.
 - **Tier B** -- full-text body scan. Fallback when index misses.
-- **Fleet overlay** -- `<fleet-name>/shared/` inside the vault for fleet-scoped knowledge.
+- **Fleet overlay** -- `<fleet-name>/shared/`, either at the vault root or under a marked system container. See [Vault structure](VAULT-STRUCTURE.md).
 
 ## Conventions
 
 - CLI commands follow the pattern: resolve vault via `_resolve_vault(args)`, then operate; the CLI surface contract (exit codes, `--json` envelope, stdout/stderr) is `documentation/specs/CLI_CONTRACT.md`.
 - Note frontmatter is governed by `SCHEMA.md` (the ratified SSOT — types, per-type status vocabularies, required/optional fields). Don't enumerate fields here; point there.
-- Tests use `tmp_path` fixtures from conftest.py. No real filesystem or network access.
+- Tests use temporary vaults and local Git fixtures. Keep tests independent of live vaults and network services.
 - Single dependency: PyYAML. Keep it minimal.

@@ -1,4 +1,4 @@
-"""Claudron CLI — knowledge engine for Claude Code."""
+"""Claudron CLI — portable knowledge for people and agents."""
 
 from __future__ import annotations
 
@@ -6,6 +6,7 @@ import argparse
 import json
 import os
 import sys
+from datetime import date
 from pathlib import Path
 
 from . import CAPABILITIES, __version__
@@ -967,12 +968,34 @@ def _emit_write_result(args, result) -> int:
     return 0
 
 
+def cmd_review(args) -> int:
+    from .review import review_worklist
+
+    items = review_worklist(_resolve_vault(args))
+    findings = [
+        Finding("R001", "error", item["path"], None, None, ", ".join(item["reasons"]))
+        for item in items
+    ]
+    if args.json:
+        _emit_json("review", {"items": items}, findings)
+    else:
+        for finding in findings:
+            path = escape_controls(finding.path)
+            print(f"{path}: {finding.code} {finding.message}", file=sys.stderr)
+    return 1 if items else 0
+
+
 def cmd_recall(args) -> int:
+    query = " ".join(args.query) if args.query else None
+    if args.at is not None:
+        return _cmd_recall_snapshot(args, query)
+    if args.as_of is not None or args.compare_to is not None:
+        print("--as-of and --compare-to require --at", file=sys.stderr)
+        return 2
     vault = _resolve_vault(args)
     # A derived name with no matching project tier still contributes as
     # the shared-tier relevance term — recall() handles both roles.
     project = args.project or derive_project()
-    query = " ".join(args.query) if args.query else None
     data = recall(vault, project=project, query=query, limit=args.limit)
 
     if args.json:
@@ -985,6 +1008,35 @@ def cmd_recall(args) -> int:
     else:
         # Abstention: inject nothing rather than something (stderr only).
         print("no context recalled", file=sys.stderr)
+    return 0
+
+
+def _cmd_recall_snapshot(args, query: str | None) -> int:
+    from .snapshot import SnapshotError, snapshot_recall
+
+    root = getattr(args, "vault", None)
+    if not (root and args.project and args.as_of and args.json):
+        print("recall --at requires --vault, --project, --as-of and --json", file=sys.stderr)
+        return 2
+    try:
+        as_of = date.fromisoformat(args.as_of)
+    except ValueError:
+        as_of = None
+    if as_of is None or as_of.isoformat() != args.as_of:
+        print("--as-of requires a date in YYYY-MM-DD format", file=sys.stderr)
+        return 2
+    if args.limit < 1:
+        print("recall --at requires a positive --limit", file=sys.stderr)
+        return 2
+    try:
+        data = snapshot_recall(
+            Path(root), args.at, project=args.project, as_of=as_of, query=query,
+            limit=args.limit, compare_to=args.compare_to,
+        )
+    except SnapshotError as exc:
+        print(escape_controls(str(exc)), file=sys.stderr)
+        return exc.exit_code
+    _emit_json("recall", data)
     return 0
 
 
@@ -1418,7 +1470,7 @@ def cmd_fleet_list(args) -> int:
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(
         prog="claudron",
-        description="Knowledge engine for Claude Code",
+        description="Portable knowledge engine for people and agents",
     )
     parser.add_argument("--vault", help="Vault path (default: detect from CWD)")
     parser.add_argument("--agent-cli", choices=("claude", "codex"), default="claude",
@@ -1615,6 +1667,9 @@ def main(argv=None) -> int:
     p_recall.add_argument(
         "--limit", type=int, default=5, help="Notes per tier (default: 5)"
     )
+    p_recall.add_argument("--at", metavar="REV", help="Produce a receipt from committed vault files")
+    p_recall.add_argument("--as-of", metavar="YYYY-MM-DD", help="Eligibility date for snapshot recall")
+    p_recall.add_argument("--compare-to", metavar="REV", help="Render a baseline using the same snapshot inputs")
 
     # sync
     p_sync = sub.add_parser(
@@ -1697,8 +1752,8 @@ def main(argv=None) -> int:
         "lookup", help="Search vault knowledge", parents=[vault_parent, json_parent]
     )
     p_lookup.add_argument("query", nargs="+", help="Search terms")
-    p_lookup.add_argument("--project", help="Project context for scoped search")
-    p_lookup.add_argument("--fleet", help="Fleet context for scoped search")
+    p_lookup.add_argument("--project", help="Project bucket for fallback full-text search")
+    p_lookup.add_argument("--fleet", help="Fleet bucket for fallback full-text search")
     p_lookup.add_argument(
         "--limit", type=int, default=5, help="Max results (default: 5)"
     )
@@ -1714,6 +1769,10 @@ def main(argv=None) -> int:
         "--include-external", action="store_true",
         help="Include unreviewed drafts from the web or a session transcript "
              "(withheld by default; authored drafts are always included)",
+    )
+
+    sub.add_parser(
+        "review", help="Report notes needing lifecycle review", parents=[vault_parent, json_parent]
     )
 
     # related — wikilink neighbors of a note
@@ -1854,7 +1913,7 @@ def main(argv=None) -> int:
     p_fleet = sub.add_parser("fleet", help="Fleet overlay management")
     fleet_sub = p_fleet.add_subparsers(dest="fleet_command")
 
-    p_fleet_add = fleet_sub.add_parser("add", help="Scaffold fleet overlay in vault")
+    p_fleet_add = fleet_sub.add_parser("add", help="Scaffold a legacy fleet overlay in the vault")
     p_fleet_add.add_argument("name", help="Fleet name")
 
     fleet_sub.add_parser("list", help="List fleets in vault")
@@ -1887,6 +1946,7 @@ def main(argv=None) -> int:
         "new": cmd_new,
         "capture": cmd_capture,
         "recall": cmd_recall,
+        "review": cmd_review,
         "sync": cmd_sync,
         "hook": cmd_hook,
         "validate": cmd_validate,
