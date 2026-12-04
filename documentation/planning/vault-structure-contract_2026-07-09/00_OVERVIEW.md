@@ -10,6 +10,9 @@ updated: 2026-10-25
 
 # Vault Structure Contract + enforcing `init`
 
+> **Historical baseline:** This plan preserves the July 2026 proposal. P1 and P2 shipped; the current layout and repair contracts are [VAULT-STRUCTURE.md](../../../VAULT-STRUCTURE.md) and the [CLI contract](../../specs/CLI_CONTRACT.md). P3 remains a conditional proposal; no dogfood verdict is inferred here.
+
+
 **Status:** IN PROGRESS — each phase doc carries its own status.
 
 Claudron already owns the *note* contract (SCHEMA.md — frontmatter, and a
