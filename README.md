@@ -46,7 +46,7 @@ vault inventory and capabilities and can refresh the index.
 
 ## Search and review
 
-`lookup` starts with a rebuildable frontmatter index, then scans note bodies when indexed matches fall below the search threshold. The fallback has its own tier scope. See [Vault structure](VAULT-STRUCTURE.md#consumption-contract).
+`lookup` starts with a rebuildable frontmatter index, then scans note bodies when the best indexed match scores below the search threshold. The fallback has its own tier scope. See [Vault structure](VAULT-STRUCTURE.md#consumption-contract).
 
 `recall` assembles a session brief from reviewed vault conventions and eligible notes. Reviewed notes can provide context, while unreviewed matches appear as a list for follow-up. Automatic selection uses the same status and expiry exclusions as default lookup. To retrieve historical notes explicitly, use `lookup --include-archived` or `lookup --include-expired`.
 

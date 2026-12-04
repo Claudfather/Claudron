@@ -10,6 +10,9 @@ updated: 2026-07-09
 
 # P3 — Fleet-scoped consumption (conditional)
 
+> **Historical proposal:** The evidence and design below describe the July 2026 baseline, not a current interface contract. The G1 usage verdict remains [provisional](../claudron-roadmap_2026-07-07/G1-verdict.md); this plan does not establish that the conditional trigger fired.
+
+
 **Status:** PENDING — conditional: built only if the G1 dogfood shows fleet-blind recall hurts (F6).
 
 ## Summary

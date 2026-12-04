@@ -10,6 +10,9 @@ updated: 2026-07-07
 
 # Claudron Roadmap — v0.2 → v0.6
 
+> **Historical baseline:** This roadmap preserves the July 2026 proposal and contemporaneous recon. Individual phases and contracts have evolved; use the current [contract register](../../specs/CONTRACT_REGISTER.md) and linked phase status before acting. G1 usage evidence remains provisional in [the verdict](G1-verdict.md).
+
+
 **Status:** IN PROGRESS — EPIC #14 is open; each epic doc carries its own status.
 
 Six epics that take Claudron from a working-but-standalone CLI to the knowledge

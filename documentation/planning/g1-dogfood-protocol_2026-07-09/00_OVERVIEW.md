@@ -10,6 +10,9 @@ updated: 2026-07-18
 
 # Gate G1 — lightweight dogfood note
 
+> **Historical protocol:** This records the July 2026 proposed dogfood, not a current operating procedure. The [verdict](../claudron-roadmap_2026-07-07/G1-verdict.md) remains provisional; subsequent changes to the engine do not establish the missing usage signals.
+
+
 **Status:** IN PROGRESS — the gate is open; `G1-verdict.md` is provisional.
 
 > **2026-07-18 — de-ceremonied.** The original version of this doc was a
@@ -64,5 +67,5 @@ getting cross-fleet noise in briefs, or a fleet's own canon out-ranked. Same
 run, one observation: if you notice that during real use, P3 is warranted; if
 you don't, skip it (F6). Its build/skip note can live in the same `G1-verdict.md`.
 
-See also `2026-07-09-claudna-claudron-reconciliation.md` for the clauDNA hook/
+See also the [reconciliation record](../../archive/2026-07-09-claudna-claudron-reconciliation.md) for the clauDNA hook/
 index seam (the SessionStart/PreCompact overlap #45 addressed).

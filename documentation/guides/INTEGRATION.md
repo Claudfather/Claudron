@@ -5,7 +5,7 @@ status: current
 owner: chris
 tags: [contracts, integration, claudron]
 created: 2026-07-21
-updated: 2026-11-30
+updated: 2026-12-04
 ---
 
 # Integrating any agent with Claudron
@@ -65,7 +65,7 @@ command whose envelope you already know how to parse:
 claudron status --json
 ```
 
-Three outcomes, and exactly what each entitles you to assume. **Branch on the
+Three common outcomes, and exactly what each entitles you to assume. **Branch on the
 exit code, never on message text** — exit codes are contract
 ([§Exit codes](../specs/CLI_CONTRACT.md#exit-codes)); the wording on stderr is not.
 
@@ -75,17 +75,28 @@ exit code, never on message text** — exit codes are contract
 | **CLI present, no vault** | Exit **3**, stdout empty, an explanation on stderr. | The engine exists but has no address. Either resolve a vault (below) or degrade. A configuration state, not a failure of the engine. |
 | **Engine ready** | Exit **0**, one JSON envelope on stdout with `ok: true`. | `data.engine_version` identifies the running engine and `data.root` is the vault. Check `data.capabilities` for the features your integration needs. |
 
+Other nonzero exits or an invalid envelope are probe failures, not evidence that
+the CLI is absent or that the vault is healthy.
+
 ```bash
 # A probe that distinguishes all three states
 out=$(claudron status --json 2>/dev/null); rc=$?
 case $rc in
-  0)   # engine ready — `engine_version` is absent before 0.3.0, so default it
-       read -r version root <<<"$(printf '%s' "$out" | python3 -c '
-import json,sys
-d = json.load(sys.stdin)["data"]
-print(d.get("engine_version", "0.0.0"), d["root"])')" ;;
+  0)   # Validate the envelope before using its fields; keep paths intact.
+       printf '%s' "$out" | python3 -c '
+import json, sys
+e = json.load(sys.stdin)
+if (not isinstance(e, dict) or e.get("ok") is not True or
+    e.get("command") != "status" or not isinstance(e.get("data"), dict) or
+    not isinstance(e.get("warnings"), list) or e.get("errors") != [] or
+    not isinstance(e["data"].get("root"), str)):
+    sys.exit("invalid status envelope")
+print("engine:", e["data"].get("engine_version", "0.0.0"))
+print("vault:", e["data"]["root"])
+' || exit 1 ;;
   3)   echo "claudron installed, no vault resolvable" >&2 ;;
   127) echo "no claudron on PATH" >&2 ;;
+  *)   echo "claudron probe failed (exit $rc)" >&2 ;;
 esac
 ```
 
@@ -104,10 +115,9 @@ installed package pin, not from a plugin manifest. A pin governs what you
 
 Use it to learn what the engine can do. Do **not** use it to ask whether a
 vault clone is healthy, for two reasons that both bite in production: it walks
-every note in the tree, and it rebuilds and **writes** the index on its way to
-an answer. On a large vault that is slow enough to be an outage of its own, and
-on a wedged or read-only clone it cannot answer at all — which is exactly when
-you most need it to.
+every note in the tree, and it can rebuild and **write** a missing or stale
+index on its way to an answer. On a large vault that can be slow, and a needed
+index write can fail on a wedged or read-only clone.
 
 Ask `sync --check` instead. It is bounded, read-only, and offline by default:
 
@@ -138,22 +148,23 @@ claudron sync --check --json
 
 | state | what it means for you |
 |---|---|
-| `clean` | on the default branch, in sync, nothing uncommitted |
-| `ahead` / `behind` / `divergent` | local and remote have drifted; `ahead`/`behind` carry the counts |
-| `dirty` | uncommitted files; `uncommitted_oldest_age_s` says how long they have sat |
-| `side-branch` | the clone is not on its default branch. Work here reaches no other machine |
-| `detached` | HEAD is on no branch at all |
-| `rebase-conflict` | a rebase stopped on a conflict. **A human's work in progress — do not repair it** |
-| `rebase-killed` | a rebase was killed mid-replay. `claudron sync` cleans this up |
-| `merge` | a merge is in progress |
-| `stale-lock` | an `index.lock` older than ten minutes: every write in the vault is failing |
-| `unreachable` | the remote could not be contacted (only ever returned with `--reach`) |
 | `unknown` | **the check could not run.** Never read this as healthy |
+| `stale-lock` | an `index.lock` older than ten minutes blocks git writes |
+| `rebase-conflict` | a rebase stopped on a conflict. **A human's work in progress — do not repair it** |
+| `rebase-killed` | a rebase was killed mid-replay; `claudron sync` refuses it and a human must resolve it |
+| `merge` | a merge is in progress |
+| `detached` | HEAD is on no branch at all |
+| `side-branch` | the clone is not on its default branch. Work here reaches no other machine |
+| `dirty` | uncommitted files; `uncommitted_oldest_age_s` says how long they have sat |
+| `divergent` / `behind` / `ahead` | local and last-known upstream refs differ; `ahead`/`behind` carry the counts |
+| `unreachable` | the remote could not be contacted (only ever returned with `--reach`) |
+| `clean` | no higher-priority condition, no uncommitted files or reported drift from a locally known upstream ref; a bootstrap may have no upstream |
 
 Three contract points worth building against:
 
 - **Every verdict exits 0**, including the bad ones. The exit code tells you
-  whether the *check ran*; `state` tells you whether the *clone is healthy*.
+  whether the command returned a verdict; `state` says what was determined,
+  and `unknown` means the check could not run.
   Reserve nonzero for 2 (usage) and 3 (no vault, or not a git repository).
 - **`unknown` is not `clean`.** It means git was missing or a call timed out,
   so nothing was determined. Treating it as healthy rebuilds the silence this
@@ -176,7 +187,7 @@ To ask "does this engine have the door I need", read the declaration:
 
 ```bash
 claudron status --json | jq '.data.capabilities'
-# ["navigation"]
+# An array of supported capability names, including "navigation" on current engines.
 ```
 
 ```python
@@ -212,9 +223,10 @@ Copy-paste, end to end. It creates a throwaway vault, writes one note through
 the engine, and proves recall serves it back.
 
 ```bash
-# 1. Create a scratch vault
-claudron init /tmp/scratch-vault
-export CLAUDRON_VAULT_PATH=/tmp/scratch-vault
+# 1. Create a new scratch directory and vault
+scratch=$(mktemp -d)
+claudron init "$scratch/vault"
+export CLAUDRON_VAULT_PATH="$scratch/vault"
 
 # 2. Confirm the engine sees it
 claudron status --json
@@ -227,10 +239,11 @@ echo '{"type":"knowledge","title":"Hello Claudron","body":"The engine round-trip
 claudron recall --query hello
 ```
 
-Step 3 prints `"action": "created"` and `"written": true`. Step 4 prints the
-vault's conventions, the note you just wrote, and a one-line pointer back at the
-two doors. Delete `/tmp/scratch-vault` when you are done — nothing outside it was
-touched.
+Step 3 prints `"action": "created"` and `"written": true`. A new capture is a
+draft, so step 4 lists its title and path under **Unverified**, without its
+body. Unreviewed conventions are identified but not injected. Once finished,
+remove the newly created scratch directory and unset `CLAUDRON_VAULT_PATH` or
+restore its previous value.
 
 If step 2 exits 3, the vault address did not reach the engine; see the next
 section.
@@ -270,9 +283,10 @@ claudron lookup --json "connection pooling"
 
 - **`recall`** emits markdown on stdout, budget-capped, intended to be injected
   verbatim into an agent's context. It **abstains**: a weak match injects
-  nothing rather than padding the brief with noise. A vault with no matching
-  notes still emits its `CONVENTIONS.md` block if it has one — treat "empty
-  stdout" as the only reliable no-content signal, not "no output at all".
+  nothing rather than padding the brief with noise. Reviewed conventions can
+  appear even with no matching notes; unreviewed conventions are identified
+  without their body. Drafts appear in an Unverified section without their
+  bodies. See the [trust-aware read contract](../specs/CLI_CONTRACT.md#command-specific-contracts).
 - **`lookup --json`** emits the standard envelope with `data.results`. Use this
   when you need scores, paths, or your own ranking.
 - **Never parse human output.** Every command's human rendering is free to
@@ -285,7 +299,7 @@ claudron lookup --json "connection pooling"
 
 ## Write after you learn
 
-All writes go through one door.
+Create and update notes through the engine's write doors.
 
 ```bash
 echo '{"type":"knowledge","title":"Neon pool exhaustion","body":"…","tags":["neon"],"project":"my-repo"}' \
@@ -297,7 +311,7 @@ of all three is
 [CLI_CONTRACT.md §capture](../specs/CLI_CONTRACT.md#command-specific-contracts) — read it
 once; what follows is orientation, not a second copy.
 
-1. **Pass content via `--stdin` JSON, never `--body` string interpolation.**
+1. **Pass new capture content via `--stdin` JSON, never `--body` string interpolation.**
    Note bodies are free text, so a `--body "…"` argument is a shell-injection
    and truncation hazard in *your* process, before `claudron` ever starts.
 2. **Branch on `written`, not on the exit code.** Dedup routes rather than
@@ -305,7 +319,13 @@ once; what follows is orientation, not a second copy.
    reads exit 0 as "captured" silently drops the finding.
 3. **Handle the suggestion, don't retry blindly.** When the result is a dedup
    route, `data.path` names the existing note and `data.reason` says why — pick
-   `--update` or `--force` deliberately.
+   an appropriate update or `--force` deliberately.
+
+There is a known gap for programmatic addenda: `capture --update` currently
+requires `--body` and does not read the `--stdin` JSON body, while the CLI
+contract requires stdin for programmatic content. Do not interpolate free text
+into a shell command. Where a fact-level update fits, `amend --stdin` provides a
+JSON write door; otherwise this gap needs an engine and contract resolution.
 
 The `action` vocabulary, which values set `written`, and which one exits 1 are
 all in §capture. Do not hard-code the list from memory.
@@ -330,8 +350,8 @@ versions, so no line-based merge could resolve them.
 claudron index --navigation          # regenerate every directory's INDEX.md
 ```
 
-`capture` will do it for the directory it wrote to once #155 PR 2 lands; until
-then, call the door after a write. Running it twice changes nothing.
+`capture` does not currently regenerate navigation; call this door after a
+write when you need the navigation updated. Running it twice changes nothing.
 
 It is not a blanket overwrite, so you do not lose hand-written pointers: an
 entry the index does not know about is **preserved** verbatim under a marked
@@ -371,8 +391,8 @@ The normative protocol is
 **[CLI_CONTRACT.md §Session-loop protocol](../specs/CLI_CONTRACT.md#session-loop-protocol)** —
 the four roles and who owns each, the pull-before-recall ordering, the budgets,
 the hook-settings shape, and the fail-open contract. Read it before you install
-these hooks beside anything else that touches the same events. Two obligations
-bind an integration that ships its **own** capture prompt:
+these hooks beside anything else that touches the same events. The following
+rules apply according to the integration's roles:
 
 - **One capture prompt per session.** If you emit your own distill nudge at
   compaction, you must defer when the engine's `pre-compact` entry is
@@ -391,8 +411,8 @@ bind an integration that ships its **own** capture prompt:
   block yourself instead of running `hooks install`, gate it against the shape
   in that section (register rule R3) — a drifted copy silently runs stale hooks
   on every host you compose.
-- **A capture is durable when it returns; you do not need to run `sync` for a
-  note to exist in history.** The write door commits the note it wrote, inside
+- **A successful capture normally commits before returning.** The write door
+  attempts to commit the note it wrote, inside
   the lock it already holds (`capture(<actor>): <title>`). Before this, the note
   existed on one disk until something else ran — on one host that window was
   twelve days and 62 paths.
@@ -401,16 +421,17 @@ bind an integration that ships its **own** capture prompt:
   commit fails (a wedged tree, a rejecting hook) the note is still on disk, the
   result stays `ok`, and a `W108` rides the envelope's `warnings` array — never
   `errors`, because nothing about the write failed. **Do not retry a write on a
-  W108**: the note is there. When the warning says it is staged, the next `sync`
-  commits it. When it says it is not (the stage failed, or the tree was
-  mid-surgery), stage the eligible note with `git add` once the cause is gone.
+  W108**: the note is there. When the warning says it is staged, `sync` can
+  commit it once the cause is resolved. When it says it is not (the stage failed,
+  or the tree was mid-surgery), stage the eligible note with `git add` once the cause is gone.
   `sync` commits eligible staged paths, including manual staging. A vault
   that is not a git repository is
   silent: no commit, no warning.
 
-  `--no-commit` stages the note without committing it, for a caller batching
-  several captures; the next `sync` commits them. It is an escape hatch, not a
-  default: it restores the window.
+  `--no-commit` attempts to stage the note without committing it, for a caller
+  batching several captures; a successful later `sync` commits eligible staged
+  paths. Check warnings if staging fails. It is an escape hatch, not a default:
+  it restores the window.
 
 - **A hook never rewrites history, and never syncs a side branch.** SessionStart
   fetches and `merge --ff-only`; it does not commit and does not rebase. If you
@@ -434,9 +455,10 @@ bind an integration that ships its **own** capture prompt:
   **A clone that cannot fast-forward is left alone, and that is the contract,
   not a degradation.** `sync --ff-only` reports `ok` with a `local_ahead` count;
   it does not rebase to resolve the divergence. Something scheduled has to do
-  that — `claudron sync` (which does rebase) from a job with an honest budget.
-  **If your integration ships no such scheduled reconciliation, a divergent
-  clone stays `ahead` indefinitely.** That state is safe and it is *visible*
+  that — `claudron sync`, which integrates divergence in a throwaway worktree,
+  from a job with an honest budget. Conflicts require human resolution. **If
+  your integration ships no such scheduled reconciliation, divergence can
+  persist indefinitely.** That state is *visible*
   (`claudron sync --check --json` reports it), which is why it is the right
   default — but it is not self-resolving, and an integration that never
   reconciles will accumulate divergence. Say so to your operators, and give them
@@ -453,8 +475,8 @@ it can be checked without reading another document.
       and branching on its three outcomes (missing binary / exit 3 / exit 0),
       rather than assuming an engine is present.
 - [ ] The engine's version is read from `data.engine_version` in that probe's
-      output, and any version-dependent behavior is guarded on it — never on an
-      installed package pin or a plugin manifest.
+      output, never from an installed package pin or a plugin manifest. Feature
+      availability is gated on `data.capabilities` rather than version comparisons.
 - [ ] The vault address is passed as `--vault PATH` or exported as
       `CLAUDRON_VAULT_PATH`, and no other environment variable name is emitted
       or read for it.
@@ -474,8 +496,9 @@ it can be checked without reading another document.
       nothing when a hook command ending in `hook pre-compact` is already
       registered in the host's settings — exactly one capture prompt reaches a
       session. An integration with no prompt of its own has nothing to do here.
-- [ ] The integration does not write into the vault directly with its own file
-      operations; every note it creates goes through `claudron capture`.
+- [ ] The integration does not write notes into the vault directly with its own
+      file operations; note creation uses `claudron capture` and supported
+      updates use the appropriate engine door, such as `amend`.
 - [ ] The integration does not fork, restate, or paraphrase any contract text as
       its own normative rule; it links to `CLI_CONTRACT.md`, or renders a copy
       with an automated drift check against it.
