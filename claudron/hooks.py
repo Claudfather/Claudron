@@ -41,16 +41,18 @@ from typing import BinaryIO
 from . import ops
 from .locking import VaultLockTimeout, acquire_file_lock, limit_lock_wait
 from .session import derive_project, recall, render_brief
-from .sync import SyncError, escape_controls, left_behind_line, pull_ff_only, sync
+from .sync import SyncError, escape_controls, left_behind_line, limit_sync_time, pull_ff_only, sync
 from .vault import Vault, detect
 
 RECALL_PROJECT_ENV = "CLAUDRON_RECALL_PROJECT"
 RECALL_FLEET_ENV = "CLAUDRON_RECALL_FLEET"
 
 SESSION_START_PULL_TIMEOUT = 2.0  # seconds — the SessionStart latency budget
-CODEX_SESSION_END_PUSH_TIMEOUT = 2.0  # per Git operation, inside the native 3 s teardown cap
-SESSION_END_PUSH_TIMEOUT = 10.0  # Claude default bounded teardown — a hang isn't an error,
-# so fail-open alone can't save a stalled push
+SESSION_END_PUSH_TIMEOUT = 10.0  # Claude sync deadline, in seconds
+CLAUDE_SESSION_END_HOST_TIMEOUT = 15
+CODEX_SESSION_END_PUSH_TIMEOUT = 2.0
+CODEX_SESSION_END_WORK_TIMEOUT = CODEX_SESSION_END_PUSH_TIMEOUT - 0.5  # reserve for process-group cleanup
+CODEX_SESSION_END_HOST_TIMEOUT = 3  # native SessionEnd cap, including startup and cleanup
 
 
 def _log(vault: Vault | None, event: str, message: str) -> None:
@@ -281,7 +283,9 @@ def hook_session_end(vault: Vault, payload: dict, *, agent_cli: str = "claude") 
     """Push the session's vault changes; fail open (nothing to inject)."""
     try:
         timeout = CODEX_SESSION_END_PUSH_TIMEOUT if agent_cli == "codex" else SESSION_END_PUSH_TIMEOUT
-        result = sync(vault, pull=False, push=True, timeout=timeout)
+        work_timeout = CODEX_SESSION_END_WORK_TIMEOUT if agent_cli == "codex" else timeout
+        with limit_sync_time(work_timeout):
+            result = sync(vault, pull=False, push=True, timeout=timeout)
         ops.record(vault, "sync.push", session_id=_session_id(payload), ok=result.ok, detail=str(result.detail or ""))
         if not result.ok:
             _log(vault, "session-end", f"sync --push degraded: {result.detail}")
@@ -361,8 +365,9 @@ def settings_snippet(executable: str, vault_root: str, *, agent_cli: str = "clau
 
     def entry(event_cmd: str) -> list[dict]:
         command = {"type": "command", "command": f"{prefix} hook {event_cmd}"}
-        if agent_cli == "codex" and event_cmd == "session-end":
-            command["timeout"] = 3
+        if event_cmd == "session-end":
+            command["timeout"] = (CODEX_SESSION_END_HOST_TIMEOUT if agent_cli == "codex"
+                                  else CLAUDE_SESSION_END_HOST_TIMEOUT)
         return [
             {
                 "matcher": "",

@@ -26,17 +26,23 @@ import json
 import locale
 import os
 import shutil
+import signal
 import socket
+import stat
 import tempfile
 import subprocess
 import time
+import unicodedata
+from collections.abc import Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 
 import yaml
 
-from .locking import vault_write_lock
+from .locking import VaultLockTimeout, limit_lock_wait, vault_write_lock
 from .schema import is_reviewed, parse_note
 from .vault import Vault, is_secret_name, may_commit, scan_quarantine, split_commit_refusals
 
@@ -74,8 +80,8 @@ class SyncResult:
     left_behind_count: int = 0
     #: Why a commit sync made did not take (a failing hook or signing step):
     #: git's message, then the files. Files the write door staged stay staged for
-    #: the next sync and are not `left_behind`; opted-in notes go back out of the
-    #: index and are. Empty when every commit took or none was needed. NOT
+    #: the next sync. Opted-in changes remain unstaged and appear in `left_behind`.
+    #: Empty when every commit took or none was needed. NOT
     #: `detail`, for the reason `left_behind` is not.
     commit_error: str = ""
 
@@ -124,6 +130,80 @@ class SyncTimeout(SyncError):
     """
 
 
+_sync_deadline: ContextVar[float | None] = ContextVar("sync_deadline", default=None)
+
+
+@contextmanager
+def limit_sync_time(seconds: float):
+    """Give the vault lock, Git commands and owner probes one hook deadline."""
+    with limit_lock_wait(seconds) as deadline:
+        previous = _sync_deadline.set(deadline)
+        try:
+            yield
+        except VaultLockTimeout as exc:
+            raise SyncTimeout(str(exc)) from exc
+        finally:
+            _sync_deadline.reset(previous)
+
+
+def _remaining(timeout: float | None = None) -> float | None:
+    deadline = _sync_deadline.get()
+    if deadline is None:
+        return timeout
+    left = deadline - time.monotonic()
+    if left <= 0:
+        raise SyncTimeout("sync deadline expired")
+    return left if timeout is None else min(left, timeout)
+
+
+# SessionEnd's host budget leaves room after the sync deadline for Git to
+# run its signal handlers (including index.lock cleanup) before escalation.
+_TERMINATION_GRACE = 0.2
+
+
+def _signal_group(pid: int, sig: int) -> bool:
+    try:
+        os.killpg(pid, sig)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        # Darwin reports EPERM for a group with only exiting/zombie members:
+        # none can receive a signal. Keep polling up to the bounded reap time.
+        return sig == 0
+    return True
+
+
+def _run_command(argv: list[str], *, timeout: float | None, text: bool = False,
+                 stderr: int = subprocess.PIPE) -> subprocess.CompletedProcess:
+    """Supervise the hook's whole Git process group, including filters and hooks."""
+    if os.name != "posix" or _sync_deadline.get() is None:
+        return subprocess.run(argv, stdout=subprocess.PIPE, stderr=stderr, text=text, timeout=timeout)
+
+    process = subprocess.Popen(argv, start_new_session=True,
+                               stdout=subprocess.PIPE, stderr=stderr, text=text)
+    try:
+        # Process creation also spends the shared budget.
+        stdout, errors = process.communicate(timeout=_remaining(timeout))
+    except BaseException:
+        # Keep the leader unreaped while signalling its group. Git can release
+        # index.lock in its TERM handler even if a filter ignores that signal.
+        if _signal_group(process.pid, signal.SIGTERM):
+            time.sleep(_TERMINATION_GRACE)
+            _signal_group(process.pid, signal.SIGKILL)
+        reap_by = time.monotonic() + _TERMINATION_GRACE
+        process.wait(timeout=_TERMINATION_GRACE)
+        # The leader may exit ahead of its children. Give the kernel time to
+        # release their descriptors before releasing the vault's writer lock.
+        while time.monotonic() < reap_by and _signal_group(process.pid, 0):
+            time.sleep(0.01)
+        raise
+    finally:
+        process.stdout.close()
+        if process.stderr is not None:
+            process.stderr.close()
+    return subprocess.CompletedProcess(argv, process.returncode, stdout, errors)
+
+
 # Fallback commit identity for the engine's OWN commits — sync's commit and
 # init's seed commit. On a host with no configured git identity (a fresh Pi, a
 # container, CI), git refuses to auto-guess one and the commit fails, silently
@@ -146,8 +226,8 @@ def git_config(key: str, root: Path | None = None, *,
     stderr is not kept, so no byte in it can fail the read. Not :func:`run_git`: no commit
     identity is added and no failure is mapped, so each caller keeps its own guard."""
     where = ["-C", str(root)] if root is not None else []
-    return subprocess.run(["git", *where, "config", key], stdout=subprocess.PIPE,
-                          stderr=subprocess.DEVNULL, text=True, timeout=timeout)
+    return _run_command(["git", *where, "config", key],
+                        stderr=subprocess.DEVNULL, text=True, timeout=_remaining(timeout))
 
 
 def _has_git_identity(root: Path) -> bool:
@@ -157,6 +237,8 @@ def _has_git_identity(root: Path) -> bool:
     for key in ("user.name", "user.email"):
         try:
             got = git_config(key, root)
+        except subprocess.TimeoutExpired as exc:
+            raise SyncTimeout("git config timed out") from exc
         except (FileNotFoundError, PermissionError):
             return False
         if got.returncode != 0 or not got.stdout.strip():
@@ -218,9 +300,9 @@ def run_git(root: Path, *args: str, timeout: float | None = None,
         prefix = list(_FALLBACK_IDENTITY)
     nul = "-z" in (args[:args.index("--")] if "--" in args else args)
     try:
-        out = subprocess.run(
+        out = _run_command(
             ["git", "-C", str(root), *prefix, *_literal_paths(args)],
-            capture_output=True, timeout=timeout,
+            timeout=_remaining(timeout),
         )
     except (FileNotFoundError, PermissionError) as exc:
         raise SyncError(f"git is unavailable: {exc}") from exc
@@ -507,8 +589,7 @@ def _lock_holder(lock: Path) -> bool | None:
     """
     if shutil.which("lsof"):
         try:
-            r = subprocess.run(["lsof", "-t", str(lock)],
-                               capture_output=True, text=True, timeout=10)
+            r = _run_command(["lsof", "-t", str(lock)], text=True, timeout=_remaining(10))
         except (OSError, subprocess.SubprocessError):
             return None
         if r.returncode == 0 and r.stdout.strip():
@@ -518,15 +599,13 @@ def _lock_holder(lock: Path) -> bool | None:
         return None                     # any other rc: lsof could not answer
     if shutil.which("fuser"):
         try:
-            ver = subprocess.run(["fuser", "--version"],
-                                 capture_output=True, text=True, timeout=10)
+            ver = _run_command(["fuser", "--version"], text=True, timeout=_remaining(10))
         except (OSError, subprocess.SubprocessError):
             return None
         if "psmisc" not in (ver.stdout + ver.stderr).lower():
             return None                 # BSD fuser: exit 0 proves nothing
         try:
-            r = subprocess.run(["fuser", str(lock)],
-                               capture_output=True, text=True, timeout=10)
+            r = _run_command(["fuser", str(lock)], text=True, timeout=_remaining(10))
         except (OSError, subprocess.SubprocessError):
             return None
         if r.returncode == 0:
@@ -593,8 +672,8 @@ class CommitOutcome:
         return said[:200] if said else f"exit {self.proc.returncode}"
 
 
-def commit_paths(root: Path, paths: list[Path], message: str, *,
-                 timeout: float | None = None) -> CommitOutcome:
+def commit_paths(root: Path, paths: Sequence[Path | str], message: str, *,
+                 timeout: float | None = None, intent_to_add: bool = False) -> CommitOutcome:
     """``git add`` the NAMED paths and commit them. Returns the commit's result.
 
     The write door's one definition of "stage and commit": the identity
@@ -612,6 +691,10 @@ def commit_paths(root: Path, paths: list[Path], message: str, *,
     the rest of the index stays as it was; if none of the named paths changed,
     the commit exits non-zero and commits nothing.
 
+    With ``intent_to_add``, Git registers new names and stages the contents and
+    deletions inside the path-limited commit. Thus an interrupted opt-in never
+    leaves content staged for the next sync to mistake for a write-door change.
+
     THE CALLER DECIDES WHAT A FAILURE MEANS, which is why this returns the
     process rather than raising or returning a bool: for `sync` a failed commit
     is `committed=False`, for the write door it is a warning on a note that is
@@ -621,7 +704,8 @@ def commit_paths(root: Path, paths: list[Path], message: str, *,
         raise ValueError("commit_paths needs the paths it commits")
     t = timeout if timeout is not None else DEFAULT_GIT_TIMEOUT
     pathspec = ["--", *[str(p) for p in paths]]
-    added = run_git(root, "add", *pathspec, timeout=t)
+    add_flags = ("--intent-to-add", "--ignore-removal") if intent_to_add else ()
+    added = run_git(root, "add", *add_flags, *pathspec, timeout=t)
     if added.returncode != 0:
         # Hand the ADD's failure back, not a commit that was never attempted:
         # naming the cause rather than the symptom is why sync stopped here too.
@@ -777,6 +861,71 @@ def _opted_in_dirs(vault: Vault, t: float) -> tuple[list[str], str]:
     return dirs, ""
 
 
+def _index_overlaps(root: Path, new_files: list[str], t: float) -> set[str] | None:
+    """New files with a tracked ancestor or descendant on this checkout."""
+    listing = run_git(root, "ls-files", "--cached", "-z", timeout=t)
+    if listing.returncode:
+        return None
+    # On a case-insensitive checkout Git can keep the old tracked spelling
+    # and report a new path at a different spelling. Ask the filesystem to
+    # resolve possible aliases, including composed/decomposed Unicode.
+    def key(path: str) -> str:
+        return unicodedata.normalize("NFD", path.casefold())
+
+    def parents(path: str):
+        while "/" in path:
+            path = path.rsplit("/", 1)[0]
+            yield path
+
+    candidates: dict[str, set[str]] = {}
+    for path in new_files:
+        _remaining()
+        for boundary in (path, *parents(path)):
+            candidates.setdefault(key(boundary), set()).add(boundary)
+
+    def aliases(index_name: str, name: str) -> bool:
+        if index_name == name:
+            return True
+        parent = root
+        for indexed, observed in zip(index_name.split("/"), name.split("/")):
+            if indexed != observed:
+                try:
+                    info = (parent / indexed).lstat()
+                    if not os.path.samestat(info, (parent / observed).lstat()):
+                        return False
+                    if info.st_nlink > 1 and not stat.S_ISDIR(info.st_mode):
+                        # Hard links can have distinct names in the same directory.
+                        names = os.listdir(parent)
+                        if indexed in names and observed in names:
+                            return False
+                except (FileNotFoundError, NotADirectoryError):
+                    return False
+            parent = parent / observed
+        return True
+
+    tracked_files, tracked_dirs, seen_dirs = set(), set(), set()
+    for path in listing.stdout.split("\0"):
+        _remaining()
+        if not path:
+            continue
+        for name in candidates.get(key(path), ()):
+            if aliases(path, name):
+                tracked_files.add(name)
+        for parent in parents(path):
+            if parent in seen_dirs:
+                break  # this directory and all its ancestors were checked together
+            seen_dirs.add(parent)
+            for name in candidates.get(key(parent), ()):
+                if aliases(parent, name):
+                    tracked_dirs.add(name)
+    conflicts = set()
+    for path in new_files:
+        _remaining()
+        if path in tracked_dirs or any(parent in tracked_files for parent in parents(path)):
+            conflicts.add(path)
+    return conflicts
+
+
 def _carried_by_opt_in(vault: Vault, entries: list[tuple[str, str, str]],
                        t: float) -> tuple[list[str], str, list[str], list[str]]:
     """The notes written outside the door that the vault's opt-in carries, ``""``, the notes
@@ -797,7 +946,7 @@ def _carried_by_opt_in(vault: Vault, entries: list[tuple[str, str, str]],
     if problem or not dirs:
         return [], problem, [], []
     root = vault.root
-    carried, unreadable, unlisted, seen = [], [], [], set()
+    carried, new_files, unreadable, unlisted, seen = [], [], [], [], set()
     for listed in dirs:
         try:
             scoped, said = _status(root, t, untracked="all", paths=[listed])
@@ -808,14 +957,28 @@ def _carried_by_opt_in(vault: Vault, entries: list[tuple[str, str, str]],
             unlisted.append(f"{listed!r} ({said})")  # its notes stay on disk, left behind
             continue
         for x, y, rel in scoped:
+            _remaining()  # a directory of new notes can be read without another Git call
             if rel in seen:
                 continue  # under two listed directories
             seen.add(rel)
             path = root / rel
-            if y == " " or not _opt_in_may_carry(rel) or path.is_symlink():
+            if y == " " or not _opt_in_may_carry(rel):
                 continue
+            if y == "D" and any((root / parent).is_symlink() for parent in PurePosixPath(rel).parents):
+                continue  # Git treats a replacement symlink as a file, even when it points to a directory
             try:
-                copies = [path.read_text(encoding="utf-8", errors="replace")] if path.is_file() else []
+                mode = path.lstat().st_mode
+            except FileNotFoundError:
+                mode = None  # an ordinary deletion
+            except NotADirectoryError:
+                continue  # a replacement file blocks a tracked descendant
+            except OSError:
+                unreadable.append(rel)
+                continue
+            if mode is not None and not stat.S_ISREG(mode):
+                continue  # Git treats a directory pathspec recursively
+            try:
+                copies = [path.read_text(encoding="utf-8", errors="replace")] if mode is not None else []
                 if x != "?":
                     committed = run_git(root, "show", f"HEAD:{rel}", timeout=t)
                     if committed.returncode == 0:
@@ -826,6 +989,13 @@ def _carried_by_opt_in(vault: Vault, entries: list[tuple[str, str, str]],
             if any(_declares_reviewed(text) for text in copies):
                 continue
             carried.append(rel)
+            if x == "?":
+                new_files.append(rel)
+    if new_files:
+        conflicts = _index_overlaps(root, new_files, t)
+        if conflicts is None:
+            return [], "could not check file/directory conflicts in the index", unreadable, unlisted
+        carried = [rel for rel in carried if rel not in conflicts]
     return carried, "", unreadable, unlisted
 
 
@@ -1191,17 +1361,14 @@ def sync(
             if unlisted:
                 standing.append(f"not opted in, could not be listed: {name_paths(unlisted)}")
             if carried:
-                added = run_git(root, "add", "-A", "--", *carried, timeout=t)
-                outcome = (commit_staged(root, f"vault sync: {len(carried)} opted-in file(s) from "
-                                         f"{socket.gethostname()}", timeout=t)
-                           if added.returncode == 0 else None)
-                if outcome is not None and outcome.ok:
+                message = f"vault sync: {len(carried)} opted-in file(s) from {socket.gethostname()}"
+                outcome = commit_paths(root, carried, message, timeout=t, intent_to_add=True)
+                if outcome.ok:
                     result.committed = True
                 else:
-                    # Not committed: the notes go back out of the index (git's index is the
-                    # record of what the door wrote) and stay on disk, left behind, with
-                    # git's message named beside them as for the door's own commit.
-                    why = " ".join((outcome or CommitOutcome("add", added)).error.split())
+                    why = " ".join(outcome.error.split())
+                    # A normal rejection also removes any intent-to-add names.
+                    # Even if cleanup times out, their content remains unstaged.
                     unstaged = _unstage(root, carried, t)
                     kept = "" if unstaged.returncode == 0 else " (and they could not be unstaged)"
                     result.commit_error = (f"{why}; {len(carried)} opted-in file(s) not committed{kept}, "
