@@ -688,3 +688,76 @@ class TestInstallRefusesWhatItCannotMerge:
         merged = json.loads(s.read_text())
         assert merged["hooks"]["PreToolUse"] == "whatever"
         assert {"SessionStart", "PreCompact", "SessionEnd"} <= set(merged["hooks"])
+
+
+class TestHookRecallScope:
+    def test_recall_scope_names_are_in_the_contract(self):
+        names = code_values(section(CLI_CONTRACT, "Environment"))
+        assert {hooks_mod.RECALL_FLEET_ENV, hooks_mod.RECALL_PROJECT_ENV} <= set(names)
+
+    @pytest.mark.parametrize("declared_fleet", [" sample-fleet ", "unknown"])
+    def test_fleet_alone_selects_its_notes_by_membership(self, vault_dir, monkeypatch, capsys, declared_fleet):
+        monkeypatch.setenv("CLAUDRON_RECALL_FLEET", declared_fleet)
+        monkeypatch.setenv("CLAUDRON_RECALL_PROJECT", " ")
+        fleet = vault_dir / "sample-fleet"
+        (fleet / "shared").mkdir(parents=True)
+        (fleet / "fleet.yaml").write_text("name: sample-fleet\n")
+        (fleet / "shared/note.md").write_text("---\ntitle: Sample note\nmaturity: verified\n---\n\nSelected by membership.\n")
+        monkeypatch.setattr(sys, "stdin", io.StringIO('{"source":"startup"}'))
+        assert main(["--vault", str(vault_dir), "hook", "session-start"]) == 0
+        brief = capsys.readouterr().out
+        assert ("Selected by membership." in brief) == (declared_fleet.strip() == fleet.name)
+
+    @pytest.mark.parametrize("declared", [True, False])
+    def test_hook_scopes_recall_inside_vault_repo(self, vault_dir, monkeypatch, capsys, declared):
+        _hgit(vault_dir, "init", "-q")
+        runtime = vault_dir / "runtime"
+        runtime.mkdir()
+        monkeypatch.chdir(runtime)
+        monkeypatch.delenv("CLAUDRON_RECALL_PROJECT", raising=False)
+        monkeypatch.delenv("CLAUDRON_RECALL_FLEET", raising=False)
+        (vault_dir / "_shared/knowledge/root.md").write_text(
+            f"---\ntitle: {vault_dir.name}\nmaturity: verified\n---\n\nRoot name collision.\n"
+        )
+        project = vault_dir / "projects/sample-project"
+        project.mkdir()
+        (project / "fact.md").write_text("---\ntitle: Project fact\nmaturity: verified\n---\n\nSelected fact.\n")
+        (vault_dir / "_shared/CONVENTIONS.md").write_text("---\nmaturity: verified\n---\n\nShared rule.\n")
+        if declared:
+            monkeypatch.setenv("CLAUDRON_RECALL_PROJECT", project.name)
+        monkeypatch.setattr(sys, "stdin", io.StringIO('{"source":"startup"}'))
+        assert main(["--vault", str(vault_dir), "hook", "session-start"]) == 0
+        brief = capsys.readouterr().out
+        assert "Shared rule." in brief
+        assert "Root name collision." not in brief
+        assert ("Selected fact." in brief) == declared
+
+    def test_fleet_scope_excludes_other_fleets_before_limiting(self, vault_dir, monkeypatch, capsys):
+        monkeypatch.setenv("CLAUDRON_RECALL_PROJECT", "sample-project")
+        monkeypatch.setenv("CLAUDRON_RECALL_FLEET", "chosen")
+        for fleet, count in [("another", 15), ("chosen", 1)]:
+            root = vault_dir / fleet
+            (root / "shared").mkdir(parents=True)
+            (root / "fleet.yaml").write_text("name: " + fleet + "\n")
+            for i in range(count):
+                (root / "shared" / f"note-{i}.md").write_text(
+                    f"---\ntitle: sample-project\nmaturity: verified\n---\n\nFrom {fleet}.\n"
+                )
+        from claudron.knowledge import build_index
+        from claudron.vault import detect
+
+        build_index(detect(vault_dir))
+        read = Path.read_text
+        opened = []
+
+        def record_read(path, *args, **kwargs):
+            opened.append(path)
+            return read(path, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "read_text", record_read)
+        monkeypatch.setattr(sys, "stdin", io.StringIO('{"source":"startup"}'))
+        assert main(["--vault", str(vault_dir), "hook", "session-start"]) == 0
+        brief = capsys.readouterr().out
+        assert "From chosen." in brief
+        assert "From another." not in brief
+        assert not any(path.is_relative_to(vault_dir / "another/shared") for path in opened)

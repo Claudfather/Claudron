@@ -168,6 +168,20 @@ straggler to `CLAUDRON_VAULT_PATH`.
 - Do not invent additional names. A new address source is a change to this
   table, PR'd here first (register rule R4).
 
+### SessionStart recall scope
+
+A hook caller can set `CLAUDRON_RECALL_PROJECT` and `CLAUDRON_RECALL_FLEET`
+to project and fleet names. A project selects its own notes and supplies the
+search term for matching vault-shared notes and notes in the declared fleet.
+A fleet alone selects that fleet's shared notes by membership. Other projects
+and fleets are excluded from a declared scope. Names are matched as labels
+after trimming surrounding whitespace. A missing tier contributes no notes.
+
+When both settings are empty, recall derives the project from the nearest Git
+repository or the working directory. Walking up to the vault itself ends the
+search with no project and no project-name matches. The always-loaded layers
+keep their ordinary review and audience rules for every scope.
+
 ### Actor and audience
 
 `CLAUDRON_ACTOR` and then `BOT_NAME` supply the actor label for engine commit

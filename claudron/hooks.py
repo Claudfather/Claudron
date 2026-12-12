@@ -39,6 +39,9 @@ from .session import derive_project, recall, render_brief
 from .sync import SyncError, escape_controls, left_behind_line, pull_ff_only, sync
 from .vault import Vault, detect
 
+RECALL_PROJECT_ENV = "CLAUDRON_RECALL_PROJECT"
+RECALL_FLEET_ENV = "CLAUDRON_RECALL_FLEET"
+
 SESSION_START_PULL_TIMEOUT = 2.0  # seconds — the SessionStart latency budget
 CODEX_SESSION_END_PUSH_TIMEOUT = 2.0  # per Git operation, inside the native 3 s teardown cap
 SESSION_END_PUSH_TIMEOUT = 10.0  # Claude default bounded teardown — a hang isn't an error,
@@ -129,7 +132,12 @@ def session_start_brief(vault: Vault, session_id: str | None = None) -> str:
     # cannot see. Caught live: machine B's first brief about a project
     # born on machine A came back empty.
     vault = detect(vault.root) or vault
-    data = recall(vault, project=derive_project())
+    project = os.environ.get(RECALL_PROJECT_ENV, "").strip()
+    fleet = os.environ.get(RECALL_FLEET_ENV, "").strip()
+    if project or fleet:
+        data = recall(vault, project=project or None, fleet=fleet or None, restrict_tiers=True)
+    else:
+        data = recall(vault, project=derive_project(vault_root=vault.root))
     brief = render_brief(data)
     # The session's ops log (#200 §5): what this session was shown, trusted apart from unreviewed. Only
     # what the brief kept: the budget drops notes, and each rendered line ends with its `path`.
