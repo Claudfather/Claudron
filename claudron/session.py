@@ -14,12 +14,13 @@ from __future__ import annotations
 
 import os
 import re
+import sys
 from datetime import date
 from pathlib import Path
 
 from .knowledge import KnowledgeDoc, _is_doc_excluded, fenced_lines, lookup, walk_knowledge_tier
 from .schema import MATURITY_VALUES, count_tokens, has_conflict_markers, is_reviewed, parse_note, vocab_value
-from .vault import PERSONAL_HUB, Vault
+from .vault import PERSONAL_HUB, Vault, _is_identity_root
 
 # Whole-brief hard cap, in schema.count_tokens's unit and checked on the brief as it is
 # injected, its line breaks included (count_tokens proxy, same as
@@ -64,11 +65,12 @@ UNVERIFIED_NOTE = (
 )
 
 
-def derive_project(cwd: Path | None = None) -> str:
-    """Project name for recall scoping: the git-repo directory name when
-    inside a repo (walk up for .git), else the cwd's own name."""
+def derive_project(cwd: Path | None = None, *, vault_root: Path | None = None) -> str | None:
+    """Use the nearest repository or the working directory. A vault is a scope boundary."""
     start = (cwd or Path.cwd()).resolve()
     for candidate in [start, *start.parents]:
+        if candidate == vault_root or _is_identity_root(candidate):
+            return None
         if (candidate / ".git").exists():
             return candidate.name
     return start.name
@@ -117,6 +119,8 @@ def recall(
     vault: Vault,
     *,
     project: str | None = None,
+    fleet: str | None = None,
+    restrict_tiers: bool = False,
     query: str | None = None,
     limit: int = 5,
     as_of: date | None = None,
@@ -125,9 +129,10 @@ def recall(
     """Assemble the recall data: conventions + project notes + relevant
     shared notes. Pure data; rendering/budgeting lives in render_brief.
 
-    Contract: with ``project=None`` and ``query=None`` the note sections are
-    empty (only conventions can appear). Only a reviewed note (verified or
-    canonical) enters ``notes``; every other one goes to ``unverified`` (newest
+    Without a project, fleet or query the note sections are empty. A declared
+    hook scope restricts matches to shared notes and the selected tiers.
+    Only a reviewed note (verified or canonical) enters ``notes``. Every
+    other note goes to ``unverified`` (newest
     first, at most :data:`UNVERIFIED_LIMIT`), with ``unverified_more`` counting
     the rest. ``conventions`` is CONVENTIONS.md's body only while the file is
     reviewed; when it is there but not reviewed, ``conventions_unreviewed`` names
@@ -169,11 +174,17 @@ def recall(
         notes.append(entry)
         return True
 
-    # Project tier: membership, not relevance — most recently updated first.
+    # A project contributes its own notes by membership. A fleet declared on
+    # its own contributes its shared notes by the same rule.
+    member_dir = None
     if project and project in vault.projects:
+        member_dir, member_tier = vault.projects[project], f"project:{project}"
+    elif fleet and not project and fleet in vault.fleets:
+        member_dir, member_tier = vault.fleets[fleet] / "shared", f"fleet:{fleet}"
+    if member_dir is not None:
         # A person note put here by hand (W109) is still never a recall result (#200 §2).
         docs = (
-            doc for doc in walk_knowledge_tier(vault.projects[project], f"project:{project}")
+            doc for doc in walk_knowledge_tier(member_dir, member_tier)
             if doc.note_type != "person" and not _is_doc_excluded(doc, as_of=effective_day)
         )
         entries = sorted(
@@ -199,11 +210,20 @@ def recall(
     terms = query or project
     if terms:
         shared_added = 0
-        # Overfetch: the floor and the notes already filed above drop some candidates.
+        eligible = {"shared"}
+        if project:
+            eligible.add(f"project:{project}")
+        if fleet:
+            eligible.add(f"fleet:{fleet}")
+        # lookup ranks the whole index. With a declared scope, apply the tier
+        # filter before the per-tier limit so other fleets cannot fill it.
         for result in lookup(
-            terms, vault, limit=limit * 2 + len(seen), tier_b=query is not None, as_of=effective_day,
+            terms, vault, limit=sys.maxsize if restrict_tiers else limit * 2 + len(seen),
+            tier_b=query is not None, as_of=effective_day,
             include_external=True,  # external drafts are routed to their own block, not dropped
         ):
+            if restrict_tiers and result.doc.tier not in eligible:
+                continue
             if result.score < RECALL_ABSTENTION_FLOOR:
                 continue
             entry = _entry(result.doc, vault, score=result.score)
@@ -355,7 +375,7 @@ def render_brief_with_sources(
         sections.append(block)
 
     header = "## Recalled context" + (
-        f" — {data['project']}" if data["project"] else ""
+        f" — {_one_line(data['project'])}" if data["project"] else ""
     )
 
     def _section(lines: list[str], hint: bool) -> str:

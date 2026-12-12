@@ -129,7 +129,12 @@ def session_start_brief(vault: Vault, session_id: str | None = None) -> str:
     # cannot see. Caught live: machine B's first brief about a project
     # born on machine A came back empty.
     vault = detect(vault.root) or vault
-    data = recall(vault, project=derive_project())
+    project = os.environ.get("CLAUDRON_RECALL_PROJECT", "").strip()
+    fleet = os.environ.get("CLAUDRON_RECALL_FLEET", "").strip()
+    if project or fleet:
+        data = recall(vault, project=project or None, fleet=fleet or None, restrict_tiers=True)
+    else:
+        data = recall(vault, project=derive_project(vault_root=vault.root))
     brief = render_brief(data)
     # The session's ops log (#200 §5): what this session was shown, trusted apart from unreviewed. Only
     # what the brief kept: the budget drops notes, and each rendered line ends with its `path`.

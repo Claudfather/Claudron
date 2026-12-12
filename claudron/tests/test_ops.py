@@ -111,7 +111,7 @@ def test_session_start_logs_what_recall_served_by_trust(vault_dir, monkeypatch, 
     note.write_text("---\ntitle: Web thing\ntype: knowledge\nstatus: current\nowner: t\ncreated: 2026-09-01\n"
                     "updated: 2026-09-01\nmaturity: draft\nsource_type: url\nsource_url: https://x.example\n"
                     "---\n\nBody.\n")
-    monkeypatch.setattr("claudron.hooks.derive_project", lambda: None)
+    monkeypatch.setattr("claudron.hooks.derive_project", lambda **_: None)
     hook_session_start(detect(vault_dir), {"session_id": "sess-1"})
     capsys.readouterr()
     (ev,) = _events(vault_dir, "sessions", "sess-1")
@@ -177,7 +177,7 @@ def test_recall_served_logs_only_what_the_brief_kept(vault_dir, monkeypatch, cap
                                             f"owner: t\ncreated: 2026-09-01\nupdated: 2026-09-0{n + 1}\n"
                                             "maturity: verified\n---\n\n"
                                             + "Words about rate limits. " * 30 + "\n")
-    monkeypatch.setattr("claudron.hooks.derive_project", lambda: "webapp")
+    monkeypatch.setattr("claudron.hooks.derive_project", lambda **_: "webapp")
     monkeypatch.setattr("claudron.session.BRIEF_TOKEN_BUDGET", 120)
     brief = hooks_mod.session_start_brief(detect(vault_dir), "sess-2")
     (ev,) = _events(vault_dir, "sessions", "sess-2")
@@ -192,7 +192,7 @@ def test_a_path_quoted_in_a_summary_is_not_counted_as_shown(vault_dir, monkeypat
                                     "updated: 2026-09-09\nmaturity: verified\n---\n\nSee `projects/webapp/b.md` for more.\n")
     (knowledge / "b.md").write_text("---\ntitle: B" + " wordy" * 200 + "\ntype: knowledge\nstatus: current\nowner: t\ncreated: 2026-09-01\n"
                                     "updated: 2026-09-01\nmaturity: verified\n---\n\n" + "Long words. " * 400 + "\n")
-    monkeypatch.setattr("claudron.hooks.derive_project", lambda: "webapp")
+    monkeypatch.setattr("claudron.hooks.derive_project", lambda **_: "webapp")
     monkeypatch.setattr("claudron.session.BRIEF_TOKEN_BUDGET", 60)
     hooks_mod.session_start_brief(detect(vault_dir), "sess-3")
     (ev,) = _events(vault_dir, "sessions", "sess-3")
