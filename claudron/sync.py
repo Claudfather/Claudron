@@ -28,6 +28,7 @@ import os
 import shutil
 import signal
 import socket
+import stat
 import tempfile
 import subprocess
 import time
@@ -879,7 +880,7 @@ def _carried_by_opt_in(vault: Vault, entries: list[tuple[str, str, str]],
     if problem or not dirs:
         return [], problem, [], []
     root = vault.root
-    carried, unreadable, unlisted, seen = [], [], [], set()
+    carried, new_files, unreadable, unlisted, seen = [], [], [], [], set()
     for listed in dirs:
         try:
             scoped, said = _status(root, t, untracked="all", paths=[listed])
@@ -895,10 +896,23 @@ def _carried_by_opt_in(vault: Vault, entries: list[tuple[str, str, str]],
                 continue  # under two listed directories
             seen.add(rel)
             path = root / rel
-            if y == " " or not _opt_in_may_carry(rel) or path.is_symlink():
+            if y == " " or not _opt_in_may_carry(rel):
                 continue
+            if y == "D" and any((root / parent).is_symlink() for parent in PurePosixPath(rel).parents):
+                continue  # Git treats a replacement symlink as a file, even when it points to a directory
             try:
-                copies = [path.read_text(encoding="utf-8", errors="replace")] if path.is_file() else []
+                mode = path.lstat().st_mode
+            except FileNotFoundError:
+                mode = None  # an ordinary deletion
+            except NotADirectoryError:
+                continue  # a replacement file blocks a tracked descendant
+            except OSError:
+                unreadable.append(rel)
+                continue
+            if mode is not None and not stat.S_ISREG(mode):
+                continue  # Git treats a directory pathspec recursively
+            try:
+                copies = [path.read_text(encoding="utf-8", errors="replace")] if mode is not None else []
                 if x != "?":
                     committed = run_git(root, "show", f"HEAD:{rel}", timeout=t)
                     if committed.returncode == 0:
@@ -909,6 +923,16 @@ def _carried_by_opt_in(vault: Vault, entries: list[tuple[str, str, str]],
             if any(_declares_reviewed(text) for text in copies):
                 continue
             carried.append(rel)
+            if x == "?":
+                new_files.append(rel)
+    if new_files:
+        # Git knows which new files would displace a tracked ancestor or
+        # descendants. Even intent-to-add evicts those entries from its index.
+        killed = run_git(root, "ls-files", "--killed", "-z", "--", *new_files, timeout=t)
+        if killed.returncode:
+            return [], "could not check file/directory conflicts in the index", unreadable, unlisted
+        conflicts = set(killed.stdout.split("\0"))
+        carried = [rel for rel in carried if rel not in conflicts]
     return carried, "", unreadable, unlisted
 
 

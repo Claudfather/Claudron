@@ -43,6 +43,7 @@ SESSION_START_PULL_TIMEOUT = 2.0  # seconds — the SessionStart latency budget
 SESSION_END_PUSH_TIMEOUT = 10.0  # Claude sync deadline, in seconds
 CLAUDE_SESSION_END_HOST_TIMEOUT = 15
 CODEX_SESSION_END_PUSH_TIMEOUT = 2.0
+CODEX_SESSION_END_WORK_TIMEOUT = CODEX_SESSION_END_PUSH_TIMEOUT - 0.5  # reserve for process-group cleanup
 CODEX_SESSION_END_HOST_TIMEOUT = 3  # native SessionEnd cap, including startup and cleanup
 
 
@@ -202,7 +203,8 @@ def hook_session_end(vault: Vault, payload: dict, *, agent_cli: str = "claude") 
     """Push the session's vault changes; fail open (nothing to inject)."""
     try:
         timeout = CODEX_SESSION_END_PUSH_TIMEOUT if agent_cli == "codex" else SESSION_END_PUSH_TIMEOUT
-        with limit_sync_time(timeout):
+        work_timeout = CODEX_SESSION_END_WORK_TIMEOUT if agent_cli == "codex" else timeout
+        with limit_sync_time(work_timeout):
             result = sync(vault, pull=False, push=True, timeout=timeout)
         ops.record(vault, "sync.push", session_id=_session_id(payload), ok=result.ok, detail=str(result.detail or ""))
         if not result.ok:

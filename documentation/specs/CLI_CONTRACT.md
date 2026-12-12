@@ -474,7 +474,8 @@ SessionStart bounds each Git subprocess. SessionEnd shares one monotonic
 deadline across its vault lock wait, Git subprocesses and lock-owner checks.
 Each subprocess gets the remaining time. On POSIX, expiry signals the whole
 process group, giving Git time to release its locks before killing any remaining
-helpers. The hook logs the reason and exits 0 with empty stdout and stderr.
+helpers. When the host allows cleanup to finish, the hook logs the reason
+and exits 0 with empty stdout and stderr.
 A later SessionEnd or manual sync can push pending local commits. The host
 budget also covers process startup, vault discovery, cleanup and diagnostics.
 
@@ -501,13 +502,15 @@ budget stays the same. Codex receives the capture instruction on
 SessionStart(source=compact) stdout. PreCompact is noninjecting. Explicit `--agent-cli codex` selects this
 adapter without inferring it from environment or consumer installation trees.
 The command keeps `hook <event>` at its end. Codex SessionEnd requests the
-native three-second maximum, which includes process startup and teardown.
+native three-second maximum, which includes process startup and diagnostics.
+Of its two-second sync budget, 1.5 seconds cover active work and 0.5 seconds
+are reserved for terminating subprocesses.
 [Native configuration contract](https://learn.chatgpt.com/docs/hooks#config-shape)
 
 <!-- doc-parity: CODEX_HOOK_TIMEOUTS -->
 | Event | Bounded operation | Budget | On expiry |
 |---|---|---|---|
-| `session-end` | Codex `sync --push`, shared deadline | `2.0s` | A later sync can retry. |
+| `session-end` | Codex `sync --push`, including cleanup | `2.0s` | A later sync can retry. |
 
 `--write` merges into `$CODEX_HOME/hooks.json`, or `~/.codex/hooks.json` when
 CODEX_HOME is unset/empty. `--settings PATH` selects another file. Claude
@@ -584,7 +587,11 @@ vendor source; support for unobserved events is not promised by this snippet.
   inside the vault, by its path) is named in `detail`, and so is each note
   under a listed directory that `sync` cannot read, which is not carried, and
   each listed directory git cannot list (its notes are not carried; the other
-  directories' notes are).
+  directories' notes are). The opt-in leaves file-to-directory and
+  directory-to-file replacements in `left_behind` before staging their paths.
+  A timeout or retry preserves the tracked side, including paths outside the
+  opt-in. To publish an intended replacement, commit it explicitly with Git
+  before syncing.
   `data.commit_error` is set when a commit sync makes does not take (a failing
   hook or signing step): git's message, then the files. Eligible pre-staged
   paths stay staged for the next sync and are excluded from `left_behind`.
