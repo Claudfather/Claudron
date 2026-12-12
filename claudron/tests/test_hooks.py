@@ -426,6 +426,38 @@ class TestSessionEndHook:
         else:
             assert new.read_text() == "replacement\n"
 
+    @pytest.mark.parametrize("old_is_file", [True, False])
+    def test_opt_in_respects_checkout_spelling_of_transition(self, hook_pair, old_is_file):
+        from claudron.vault import detect
+
+        root, _ = hook_pair
+        (root / "_shared/SYNC.yaml").write_text("paths: [crew]\n")
+        tracked = root / "crew/Café.md"
+        alternate = root / "crew/cafe\u0301.MD"
+        old = tracked if old_is_file else tracked / "old.md"
+        new = alternate / "new.md" if old_is_file else alternate
+        old.parent.mkdir(parents=True)
+        old.write_text("original\n")
+        _hgit(root, "add", "_shared/SYNC.yaml", "crew")
+        _hgit(root, "commit", "-qm", "Track original spelling")
+        equivalent = alternate.exists()
+        old.unlink()
+        if not old_is_file:
+            tracked.rmdir()
+        new.parent.mkdir(exist_ok=True)
+        new.write_text("replacement\n")
+        (root / "crew/ordinary.md").write_text("independent\n")
+
+        result = sync_mod.sync(detect(root), pull=False, push=True)
+        assert result.ok and result.pushed, result
+        fresh = root.parent / "fresh"
+        _hgit(root.parent, "clone", str(root.parent / "remote.git"), str(fresh))
+        assert _hgit(fresh, "status", "--porcelain").stdout == ""
+        assert (fresh / "crew/ordinary.md").read_text() == "independent\n"
+        expected = old if equivalent else new
+        assert (fresh / expected.relative_to(root)).read_text() == (
+            "original\n" if equivalent else "replacement\n")
+
     def test_git_steps_spend_one_session_end_budget(self, vault_dir, monkeypatch, capsys):
         _hgit(vault_dir, "init", "-q")
         elapsed = 0.0

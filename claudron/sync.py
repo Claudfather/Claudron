@@ -32,6 +32,7 @@ import stat
 import tempfile
 import subprocess
 import time
+import unicodedata
 from collections.abc import Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -860,6 +861,71 @@ def _opted_in_dirs(vault: Vault, t: float) -> tuple[list[str], str]:
     return dirs, ""
 
 
+def _index_overlaps(root: Path, new_files: list[str], t: float) -> set[str] | None:
+    """New files with a tracked ancestor or descendant on this checkout."""
+    listing = run_git(root, "ls-files", "--cached", "-z", timeout=t)
+    if listing.returncode:
+        return None
+    # On a case-insensitive checkout Git can keep the old tracked spelling
+    # and report a new path at a different spelling. Ask the filesystem to
+    # resolve possible aliases, including composed/decomposed Unicode.
+    def key(path: str) -> str:
+        return unicodedata.normalize("NFD", path.casefold())
+
+    def parents(path: str):
+        while "/" in path:
+            path = path.rsplit("/", 1)[0]
+            yield path
+
+    candidates: dict[str, set[str]] = {}
+    for path in new_files:
+        _remaining()
+        for boundary in (path, *parents(path)):
+            candidates.setdefault(key(boundary), set()).add(boundary)
+
+    def aliases(index_name: str, name: str) -> bool:
+        if index_name == name:
+            return True
+        parent = root
+        for indexed, observed in zip(index_name.split("/"), name.split("/")):
+            if indexed != observed:
+                try:
+                    info = (parent / indexed).lstat()
+                    if not os.path.samestat(info, (parent / observed).lstat()):
+                        return False
+                    if info.st_nlink > 1 and not stat.S_ISDIR(info.st_mode):
+                        # Hard links can have distinct names in the same directory.
+                        names = os.listdir(parent)
+                        if indexed in names and observed in names:
+                            return False
+                except (FileNotFoundError, NotADirectoryError):
+                    return False
+            parent = parent / observed
+        return True
+
+    tracked_files, tracked_dirs, seen_dirs = set(), set(), set()
+    for path in listing.stdout.split("\0"):
+        _remaining()
+        if not path:
+            continue
+        for name in candidates.get(key(path), ()):
+            if aliases(path, name):
+                tracked_files.add(name)
+        for parent in parents(path):
+            if parent in seen_dirs:
+                break  # this directory and all its ancestors were checked together
+            seen_dirs.add(parent)
+            for name in candidates.get(key(parent), ()):
+                if aliases(parent, name):
+                    tracked_dirs.add(name)
+    conflicts = set()
+    for path in new_files:
+        _remaining()
+        if path in tracked_dirs or any(parent in tracked_files for parent in parents(path)):
+            conflicts.add(path)
+    return conflicts
+
+
 def _carried_by_opt_in(vault: Vault, entries: list[tuple[str, str, str]],
                        t: float) -> tuple[list[str], str, list[str], list[str]]:
     """The notes written outside the door that the vault's opt-in carries, ``""``, the notes
@@ -926,12 +992,9 @@ def _carried_by_opt_in(vault: Vault, entries: list[tuple[str, str, str]],
             if x == "?":
                 new_files.append(rel)
     if new_files:
-        # Git knows which new files would displace a tracked ancestor or
-        # descendants. Even intent-to-add evicts those entries from its index.
-        killed = run_git(root, "ls-files", "--killed", "-z", "--", *new_files, timeout=t)
-        if killed.returncode:
+        conflicts = _index_overlaps(root, new_files, t)
+        if conflicts is None:
             return [], "could not check file/directory conflicts in the index", unreadable, unlisted
-        conflicts = set(killed.stdout.split("\0"))
         carried = [rel for rel in carried if rel not in conflicts]
     return carried, "", unreadable, unlisted
 

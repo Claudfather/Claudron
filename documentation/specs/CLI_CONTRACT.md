@@ -616,6 +616,7 @@ vendor source; support for unobserved events is not promised by this snippet.
   each listed directory git cannot list (its notes are not carried; the other
   directories' notes are). The opt-in leaves file-to-directory and
   directory-to-file replacements in `left_behind` before staging their paths.
+  This includes spellings the checkout treats as the same directory entry.
   A timeout or retry preserves the tracked side, including paths outside the
   opt-in. To publish an intended replacement, commit it explicitly with Git
   before syncing.
