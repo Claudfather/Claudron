@@ -124,7 +124,8 @@ class TestPreCompactHook:
 
 
 class TestSessionEndHook:
-    def test_timeout_stops_git_filter_and_allows_immediate_retry(self, hook_pair):
+    @pytest.mark.parametrize("ignore_term", [False, True])
+    def test_timeout_stops_git_filter_and_allows_immediate_retry(self, hook_pair, ignore_term):
         fcntl = pytest.importorskip("fcntl")
         from claudron.vault import detect
 
@@ -137,7 +138,7 @@ class TestSessionEndHook:
         (root / "crew/pending.md").write_text("pending\n")
         script = root / ".git/slow-clean.py"
         script.write_text("import fcntl, signal, time\n"
-                          "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+                          f"signal.signal(signal.SIGTERM, signal.{'SIG_IGN' if ignore_term else 'SIG_DFL'})\n"
                           "with open('.git/filter-active', 'w') as marker:\n"
                           "    fcntl.flock(marker, fcntl.LOCK_EX)\n"
                           "    time.sleep(10)\n")

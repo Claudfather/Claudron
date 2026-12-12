@@ -165,11 +165,9 @@ def _signal_group(pid: int, sig: int) -> bool:
     except ProcessLookupError:
         return False
     except PermissionError:
-        # Darwin can report EPERM while a killed orphan is being reaped.
-        # Keep waiting up to the cleanup deadline on a signal-0 probe.
-        if sig == 0:
-            return True
-        raise
+        # Darwin reports EPERM for a group with only exiting/zombie members:
+        # none can receive a signal. Keep polling up to the bounded reap time.
+        return sig == 0
     return True
 
 
