@@ -8,6 +8,7 @@ import os
 import shlex
 import subprocess
 import sys
+import time
 import uuid
 from pathlib import Path
 
@@ -123,13 +124,87 @@ class TestPreCompactHook:
 
 
 class TestSessionEndHook:
-    def test_git_steps_spend_one_session_end_budget(self, vault_dir, monkeypatch, capsys):
-        import time
+    def test_timeout_stops_git_filter_and_allows_immediate_retry(self, hook_pair):
+        fcntl = pytest.importorskip("fcntl")
+        from claudron.vault import detect
 
+        root, _ = hook_pair
+        (root / "_shared/SYNC.yaml").write_text("paths: [crew]\n")
+        (root / ".gitattributes").write_text("crew/*.md filter=slow\n")
+        _hgit(root, "add", "_shared/SYNC.yaml", ".gitattributes")
+        _hgit(root, "commit", "-qm", "Enable opt-in")
+        (root / "crew").mkdir()
+        (root / "crew/pending.md").write_text("pending\n")
+        script = root / ".git/slow-clean.py"
+        script.write_text("import fcntl, signal, time\n"
+                          "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+                          "with open('.git/filter-active', 'w') as marker:\n"
+                          "    fcntl.flock(marker, fcntl.LOCK_EX)\n"
+                          "    time.sleep(10)\n")
+        _hgit(root, "config", "filter.slow.clean", shlex.join([sys.executable, str(script)]))
+        _hgit(root, "config", "filter.slow.required", "true")
+
+        # Start the hook deadline at the real git add so a busy host reliably
+        # exercises timeout while Git owns index.lock and its filter is running.
+        with pytest.raises(sync_mod.SyncTimeout), sync_mod.limit_sync_time(CODEX_SESSION_END_PUSH_TIMEOUT):
+            sync_mod.run_git(root, "add", "--", "crew/pending.md")
+        with (root / ".git/filter-active").open() as marker:
+            fcntl.flock(marker, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        assert not (root / ".git/index.lock").exists()
+
+        _hgit(root, "config", "filter.slow.clean", "cat")
+        retry = sync_mod.sync(detect(root), pull=False, push=True)
+        assert retry.ok and retry.committed and retry.pushed, retry
+        assert _hgit(root, "show", "origin/main:crew/pending.md").stdout == "pending\n"
+
+    def test_revoked_opt_in_stays_unpublished_after_deadline(self, hook_pair, monkeypatch):
+        from claudron.vault import detect
+
+        root, _ = hook_pair
+        policy = root / "_shared/SYNC.yaml"
+        policy.write_text("paths: [crew]\n")
+        (root / "crew").mkdir()
+        (root / "crew/changed.md").write_text("before\n")
+        (root / "crew/deleted.md").write_text("retained\n")
+        _hgit(root, "add", "_shared/SYNC.yaml", "crew")
+        _hgit(root, "commit", "-qm", "Enable opt-in")
+        (root / "crew/changed.md").write_text("after\n")
+        (root / "crew/deleted.md").unlink()
+        (root / "crew/new.md").write_text("new\n")
+        other = "_shared/knowledge/staged.md"
+        (root / other).write_text("ordinary staged note\n")
+        elapsed = 0.0
+        real_git = sync_mod.run_git
+
+        def expire_after_add(root, *args, **kwargs):
+            nonlocal elapsed
+            result = real_git(root, *args, **kwargs)
+            if args[0] == "add" and "crew/new.md" in args:
+                _hgit(root, "add", other)  # an independent index entry
+                elapsed = CODEX_SESSION_END_PUSH_TIMEOUT
+            return result
+
+        with monkeypatch.context() as patch:
+            patch.setattr(time, "monotonic", lambda: elapsed)
+            patch.setattr(sync_mod, "run_git", expire_after_add)
+            assert hooks_mod.hook_session_end(detect(root), {}, agent_cli="codex") == 0
+        assert elapsed == CODEX_SESSION_END_PUSH_TIMEOUT
+        policy.write_text("paths: []\n")
+        _hgit(root, "commit", "-qm", "Revoke opt-in", "--", "_shared/SYNC.yaml")
+
+        retry = sync_mod.sync(detect(root), pull=False, push=True)
+        assert retry.ok and retry.committed and retry.pushed, retry
+        names = _hgit(root, "ls-tree", "-r", "--name-only", "origin/main").stdout.splitlines()
+        assert "crew/new.md" not in names and "crew/deleted.md" in names
+        assert _hgit(root, "show", "origin/main:crew/changed.md").stdout == "before\n"
+        assert _hgit(root, "show", f"origin/main:{other}").stdout == "ordinary staged note\n"
+        assert (root / "crew/new.md").read_text() == "new\n"
+
+    def test_git_steps_spend_one_session_end_budget(self, vault_dir, monkeypatch, capsys):
         _hgit(vault_dir, "init", "-q")
         elapsed = 0.0
         calls = []
-        real_run = subprocess.run
+        real_run = sync_mod._run_command
 
         def timed_run(argv, **kwargs):
             nonlocal elapsed
@@ -144,7 +219,7 @@ class TestSessionEndHook:
             return real_run(argv, **kwargs)
 
         monkeypatch.setattr(time, "monotonic", lambda: elapsed)
-        monkeypatch.setattr(subprocess, "run", timed_run)
+        monkeypatch.setattr(sync_mod, "_run_command", timed_run)
         monkeypatch.setattr(sys, "stdin", io.StringIO('{"session_id":"sample","reason":"other"}'))
         assert main(["--vault", str(vault_dir), "--agent-cli", "codex", "hook", "session-end"]) == 0
         assert elapsed == CODEX_SESSION_END_PUSH_TIMEOUT

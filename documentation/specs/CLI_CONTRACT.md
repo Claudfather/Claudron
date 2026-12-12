@@ -237,7 +237,7 @@ observed behavior.
 | **A stale `index.lock` expires; a live one is refused** | Git never expires `index.lock`, so one that outlives its process blocks every git WRITE while every git READ keeps working — which is why the last one went unnoticed for ten days: `status --porcelain` needs no lock, so the tree read "merely dirty" and `sync` blamed the dirty tree. `sync` now checks before its first write. A lock that is **both** older than 600 s **and** provably unheld is removed, and `detail` records `expired stale index.lock (age Ns, no owner)`. Anything else — fresh, held, or ownership unprobeable — returns `ok=False` with `refusing to sync: .git/index.lock is present (age Ns, owner held\|no owner\|unknown) — another git process may be running; nothing was written`. **Unknown ownership is never treated as no owner**: deleting a live lock corrupts the index, so ambiguity resolves to refusing. Ownership is read from the kernel (`lsof`, or GNU `fuser` only where `--version` says psmisc — BSD `fuser` exits 0 for an unheld file and so proves nothing), never from the lock file, which holds no pid. |
 | **`sync --check` is THE git-health probe, and it never writes** | One bounded, read-only, offline verdict on the clone, for consumers that need to ask "is this healthy" without changing it. `status --json` cannot be that probe: it walks every note and can rebuild and write a missing or stale index, so asking may mutate the subject or fail on a wedged or read-only tree — it is a **capability** probe, not a health probe. `--check` runs only query commands (`--no-optional-locks` included, because a plain `status` refreshes and rewrites the index), touches neither the index nor the journal, and answers with no network unless `--reach` is passed. Verdicts, in precedence order: `unknown` `stale-lock` `rebase-conflict` `rebase-killed` `merge` `detached` `side-branch` `dirty` `divergent` `behind` `ahead` `unreachable` `clean`. A side branch with and without an upstream share `side-branch`; the `upstream` field (name or `null`) tells them apart. **`unknown` means the check could not run** (git missing, a call timed out) and must never be read as healthy — a reader that cannot reach its source must not answer the same as one that found nothing wrong. **Every verdict exits 0**, including the bad ones: the state is in the envelope, never in the exit code, so "the check ran" and "the clone is healthy" stay separable. `--check` beside `--pull`/`--push` is a usage error (2); a vault that is not a git repository is an environment error (3). |
 | **A failed `git add` names git's own message** | Previously an unchecked `add` fell through to a failing `commit`, and the porcelain re-read then reported `the working tree is not clean after the pre-pull commit` — true, useless, and pointing at the tree rather than the cause. `sync` now returns at the failed `add` with git's stderr in `detail`. |
-| **Git takes every path literally** | Each path the engine hands git (the write door's commit and stage, `doctor --fix`, `init --personal`'s first commit, `sync`'s unstage, and the opt-in's status, add and unstage) is a literal pathspec (`:(literal)`): a file or directory name with `*`, `?` or `[` in it, or a relative path that starts with `:`, names that one path and is never read as a glob or as pathspec magic, so a door write never stages or commits another file by pattern. |
+| **Git takes every path literally** | Each path the engine hands git (the write door's commit and stage, `doctor --fix`, `init --personal`'s first commit, `sync`'s unstage, and the opt-in's status, add, commit and unstage) is a literal pathspec (`:(literal)`): a file or directory name with `*`, `?` or `[` in it, or a relative path that starts with `:`, names that one path and is never read as a glob or as pathspec magic, so a door write never stages or commits another file by pattern. |
 | **Multi-writer exclusion** | **Out of scope, by constraint.** Guaranteeing at-most-one writer across hosts requires a coordinating daemon; the engine is a CLI over markdown + git and will not grow one. Writer topology is fleet policy, expressed by the composer's grants — not by the engine. |
 
 **Stated limits.** `flock` is a no-op where `fcntl` is unavailable (Windows)
@@ -463,7 +463,7 @@ SessionEnd has the shorter budget in its own section):
 |---|---|---|---|
 | `session-start` | Fast-forward-only pull | `2.0s` | Pull abandoned; the brief renders from local state. |
 | `pre-compact` | none — noninjecting ownership claim | — | — |
-| `session-end` | Claude `sync --push`, shared deadline | `10.0s` | End the sync attempt. A later push can send pending local commits. |
+| `session-end` | Claude `sync --push`, shared deadline | `10.0s` | A later sync can retry. |
 
 The installed SessionEnd command requests a 15-second host budget so that
 process startup and a push can exceed the host's 1.5-second default. For
@@ -472,9 +472,11 @@ plugin-provided hooks, configure the host's overall budget with
 
 SessionStart bounds each Git subprocess. SessionEnd shares one monotonic
 deadline across its vault lock wait, Git subprocesses and lock-owner checks.
-Each subprocess gets the remaining time. Expiry leaves pending work for a
-later sync and records the reason in `.claudron/hooks.log`. The host budget
-also covers process startup, vault discovery and local diagnostics.
+Each subprocess gets the remaining time. On POSIX, expiry signals the whole
+process group, giving Git time to release its locks before killing any remaining
+helpers. The hook logs the reason and exits 0 with empty stdout and stderr.
+A later SessionEnd or manual sync can push pending local commits. The host
+budget also covers process startup, vault discovery, cleanup and diagnostics.
 
 ## Codex session-loop snippet
 
@@ -495,25 +497,17 @@ that declares that capability (R6), and carries parity against this fence (R3).
 
 The same roles, pull-before-recall ordering, fail-open behavior, structural
 claim and identity suffix in §Session-loop protocol apply. The start-pull
-budget stays the same. SessionEnd uses the shorter sync deadline below. Codex receives the capture instruction on SessionStart(source=compact)
-stdout; PreCompact is noninjecting. Explicit `--agent-cli codex` selects this
+budget stays the same. Codex receives the capture instruction on
+SessionStart(source=compact) stdout. PreCompact is noninjecting. Explicit `--agent-cli codex` selects this
 adapter without inferring it from environment or consumer installation trees.
-The command keeps `hook <event>` at its end. Codex SessionEnd uses the supported
-three-second native hook timeout; its measured one-second default is too short.
-The [native configuration contract](https://learn.chatgpt.com/docs/hooks#config-shape)
-limits SessionEnd to three seconds.
+The command keeps `hook <event>` at its end. Codex SessionEnd requests the
+native three-second maximum, which includes process startup and teardown.
+[Native configuration contract](https://learn.chatgpt.com/docs/hooks#config-shape)
 
 <!-- doc-parity: CODEX_HOOK_TIMEOUTS -->
 | Event | Bounded operation | Budget | On expiry |
 |---|---|---|---|
-| `session-end` | Codex `sync --push`, shared deadline | `2.0s` | End the sync attempt. A later push can send pending local commits. |
-
-The native three-second cap includes startup and teardown. When the sync
-deadline expires, the hook logs locally and exits 0 with empty stdout and
-stderr. Local commits remain available. The next SessionStart pulls and recalls.
-A later successful SessionEnd or an explicitly configured scheduled/manual
-`claudron sync` can push/reconcile them. There is no new retry queue or
-scheduled job in this adapter.
+| `session-end` | Codex `sync --push`, shared deadline | `2.0s` | A later sync can retry. |
 
 `--write` merges into `$CODEX_HOME/hooks.json`, or `~/.codex/hooks.json` when
 CODEX_HOME is unset/empty. `--settings PATH` selects another file. Claude
@@ -593,8 +587,10 @@ vendor source; support for unobserved events is not promised by this snippet.
   directories' notes are).
   `data.commit_error` is set when a commit sync makes does not take (a failing
   hook or signing step): git's message, then the files. Eligible pre-staged
-  paths stay staged for the next sync and are not in `left_behind`; opted-in
-  notes go back out of the index and stay in `left_behind`. `sync` prints it on
+  paths stay staged for the next sync and are excluded from `left_behind`.
+  Opted-in notes stay in `left_behind`. An interrupted opt-in commit can leave
+  an intent-to-add entry for a new filename. Its contents remain unstaged, so
+  the next sync rechecks the current opt-in before committing them. `sync` prints it on
   stderr as `commit failed: …` (the hook logs it too). It is not `detail`
   either, and is `""` otherwise.
   Every line `sync` writes on stderr (`detail`, `commit failed: …`,

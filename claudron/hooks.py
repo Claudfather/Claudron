@@ -40,9 +40,10 @@ from .sync import SyncError, escape_controls, left_behind_line, limit_sync_time,
 from .vault import Vault, detect
 
 SESSION_START_PULL_TIMEOUT = 2.0  # seconds — the SessionStart latency budget
-CODEX_SESSION_END_PUSH_TIMEOUT = 2.0  # shared sync deadline inside the native 3 s teardown cap
-SESSION_END_PUSH_TIMEOUT = 10.0  # Claude default bounded teardown — a hang isn't an error,
-# so fail-open alone can't save a stalled push
+SESSION_END_PUSH_TIMEOUT = 10.0  # Claude sync deadline, in seconds
+CLAUDE_SESSION_END_HOST_TIMEOUT = 15
+CODEX_SESSION_END_PUSH_TIMEOUT = 2.0
+CODEX_SESSION_END_HOST_TIMEOUT = 3  # native SessionEnd cap, including startup and cleanup
 
 
 def _log(vault: Vault | None, event: str, message: str) -> None:
@@ -283,7 +284,8 @@ def settings_snippet(executable: str, vault_root: str, *, agent_cli: str = "clau
     def entry(event_cmd: str) -> list[dict]:
         command = {"type": "command", "command": f"{prefix} hook {event_cmd}"}
         if event_cmd == "session-end":
-            command["timeout"] = 3 if agent_cli == "codex" else 15
+            command["timeout"] = (CODEX_SESSION_END_HOST_TIMEOUT if agent_cli == "codex"
+                                  else CLAUDE_SESSION_END_HOST_TIMEOUT)
         return [
             {
                 "matcher": "",

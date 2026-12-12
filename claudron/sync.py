@@ -26,10 +26,12 @@ import json
 import locale
 import os
 import shutil
+import signal
 import socket
 import tempfile
 import subprocess
 import time
+from collections.abc import Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -76,8 +78,8 @@ class SyncResult:
     left_behind_count: int = 0
     #: Why a commit sync made did not take (a failing hook or signing step):
     #: git's message, then the files. Files the write door staged stay staged for
-    #: the next sync and are not `left_behind`; opted-in notes go back out of the
-    #: index and are. Empty when every commit took or none was needed. NOT
+    #: the next sync. Opted-in changes remain unstaged and appear in `left_behind`.
+    #: Empty when every commit took or none was needed. NOT
     #: `detail`, for the reason `left_behind` is not.
     commit_error: str = ""
 
@@ -152,6 +154,50 @@ def _remaining(timeout: float | None = None) -> float | None:
     return left if timeout is None else min(left, timeout)
 
 
+# SessionEnd's host budget leaves room after the sync deadline for Git to
+# run its signal handlers (including index.lock cleanup) before escalation.
+_TERMINATION_GRACE = 0.2
+
+
+def _signal_group(pid: int, sig: int) -> bool:
+    try:
+        os.killpg(pid, sig)
+    except ProcessLookupError:
+        return False  # every member has already exited
+    return True
+
+
+def _run_command(argv: list[str], *, timeout: float | None, text: bool = False,
+                 stderr: int = subprocess.PIPE) -> subprocess.CompletedProcess:
+    """Supervise the hook's whole Git process group, including filters and hooks."""
+    if os.name != "posix" or _sync_deadline.get() is None:
+        return subprocess.run(argv, stdout=subprocess.PIPE, stderr=stderr, text=text, timeout=timeout)
+
+    process = subprocess.Popen(argv, start_new_session=True,
+                               stdout=subprocess.PIPE, stderr=stderr, text=text)
+    try:
+        # Process creation also spends the shared budget.
+        stdout, errors = process.communicate(timeout=_remaining(timeout))
+    except BaseException:
+        # Keep the leader unreaped while signalling its group. Git can release
+        # index.lock in its TERM handler even if a filter ignores that signal.
+        if _signal_group(process.pid, signal.SIGTERM):
+            time.sleep(_TERMINATION_GRACE)
+            _signal_group(process.pid, signal.SIGKILL)
+        reap_by = time.monotonic() + _TERMINATION_GRACE
+        process.wait(timeout=_TERMINATION_GRACE)
+        # The leader may exit ahead of its children. Give the kernel time to
+        # release their descriptors before releasing the vault's writer lock.
+        while time.monotonic() < reap_by and _signal_group(process.pid, 0):
+            time.sleep(0.01)
+        raise
+    finally:
+        process.stdout.close()
+        if process.stderr is not None:
+            process.stderr.close()
+    return subprocess.CompletedProcess(argv, process.returncode, stdout, errors)
+
+
 # Fallback commit identity for the engine's OWN commits — sync's commit and
 # init's seed commit. On a host with no configured git identity (a fresh Pi, a
 # container, CI), git refuses to auto-guess one and the commit fails, silently
@@ -174,8 +220,8 @@ def git_config(key: str, root: Path | None = None, *,
     stderr is not kept, so no byte in it can fail the read. Not :func:`run_git`: no commit
     identity is added and no failure is mapped, so each caller keeps its own guard."""
     where = ["-C", str(root)] if root is not None else []
-    return subprocess.run(["git", *where, "config", key], stdout=subprocess.PIPE,
-                          stderr=subprocess.DEVNULL, text=True, timeout=_remaining(timeout))
+    return _run_command(["git", *where, "config", key],
+                        stderr=subprocess.DEVNULL, text=True, timeout=_remaining(timeout))
 
 
 def _has_git_identity(root: Path) -> bool:
@@ -248,9 +294,9 @@ def run_git(root: Path, *args: str, timeout: float | None = None,
         prefix = list(_FALLBACK_IDENTITY)
     nul = "-z" in (args[:args.index("--")] if "--" in args else args)
     try:
-        out = subprocess.run(
+        out = _run_command(
             ["git", "-C", str(root), *prefix, *_literal_paths(args)],
-            capture_output=True, timeout=_remaining(timeout),
+            timeout=_remaining(timeout),
         )
     except (FileNotFoundError, PermissionError) as exc:
         raise SyncError(f"git is unavailable: {exc}") from exc
@@ -537,8 +583,7 @@ def _lock_holder(lock: Path) -> bool | None:
     """
     if shutil.which("lsof"):
         try:
-            r = subprocess.run(["lsof", "-t", str(lock)],
-                               capture_output=True, text=True, timeout=_remaining(10))
+            r = _run_command(["lsof", "-t", str(lock)], text=True, timeout=_remaining(10))
         except (OSError, subprocess.SubprocessError):
             return None
         if r.returncode == 0 and r.stdout.strip():
@@ -548,15 +593,13 @@ def _lock_holder(lock: Path) -> bool | None:
         return None                     # any other rc: lsof could not answer
     if shutil.which("fuser"):
         try:
-            ver = subprocess.run(["fuser", "--version"],
-                                 capture_output=True, text=True, timeout=_remaining(10))
+            ver = _run_command(["fuser", "--version"], text=True, timeout=_remaining(10))
         except (OSError, subprocess.SubprocessError):
             return None
         if "psmisc" not in (ver.stdout + ver.stderr).lower():
             return None                 # BSD fuser: exit 0 proves nothing
         try:
-            r = subprocess.run(["fuser", str(lock)],
-                               capture_output=True, text=True, timeout=_remaining(10))
+            r = _run_command(["fuser", str(lock)], text=True, timeout=_remaining(10))
         except (OSError, subprocess.SubprocessError):
             return None
         if r.returncode == 0:
@@ -623,8 +666,8 @@ class CommitOutcome:
         return said[:200] if said else f"exit {self.proc.returncode}"
 
 
-def commit_paths(root: Path, paths: list[Path], message: str, *,
-                 timeout: float | None = None) -> CommitOutcome:
+def commit_paths(root: Path, paths: Sequence[Path | str], message: str, *,
+                 timeout: float | None = None, intent_to_add: bool = False) -> CommitOutcome:
     """``git add`` the NAMED paths and commit them. Returns the commit's result.
 
     The write door's one definition of "stage and commit": the identity
@@ -642,6 +685,10 @@ def commit_paths(root: Path, paths: list[Path], message: str, *,
     the rest of the index stays as it was; if none of the named paths changed,
     the commit exits non-zero and commits nothing.
 
+    With ``intent_to_add``, Git registers new names and stages the contents and
+    deletions inside the path-limited commit. Thus an interrupted opt-in never
+    leaves content staged for the next sync to mistake for a write-door change.
+
     THE CALLER DECIDES WHAT A FAILURE MEANS, which is why this returns the
     process rather than raising or returning a bool: for `sync` a failed commit
     is `committed=False`, for the write door it is a warning on a note that is
@@ -651,7 +698,8 @@ def commit_paths(root: Path, paths: list[Path], message: str, *,
         raise ValueError("commit_paths needs the paths it commits")
     t = timeout if timeout is not None else DEFAULT_GIT_TIMEOUT
     pathspec = ["--", *[str(p) for p in paths]]
-    added = run_git(root, "add", *pathspec, timeout=t)
+    add_flags = ("--intent-to-add", "--ignore-removal") if intent_to_add else ()
+    added = run_git(root, "add", *add_flags, *pathspec, timeout=t)
     if added.returncode != 0:
         # Hand the ADD's failure back, not a commit that was never attempted:
         # naming the cause rather than the symptom is why sync stopped here too.
@@ -1222,17 +1270,14 @@ def sync(
             if unlisted:
                 standing.append(f"not opted in, could not be listed: {name_paths(unlisted)}")
             if carried:
-                added = run_git(root, "add", "-A", "--", *carried, timeout=t)
-                outcome = (commit_staged(root, f"vault sync: {len(carried)} opted-in file(s) from "
-                                         f"{socket.gethostname()}", timeout=t)
-                           if added.returncode == 0 else None)
-                if outcome is not None and outcome.ok:
+                message = f"vault sync: {len(carried)} opted-in file(s) from {socket.gethostname()}"
+                outcome = commit_paths(root, carried, message, timeout=t, intent_to_add=True)
+                if outcome.ok:
                     result.committed = True
                 else:
-                    # Not committed: the notes go back out of the index (git's index is the
-                    # record of what the door wrote) and stay on disk, left behind, with
-                    # git's message named beside them as for the door's own commit.
-                    why = " ".join((outcome or CommitOutcome("add", added)).error.split())
+                    why = " ".join(outcome.error.split())
+                    # A normal rejection also removes any intent-to-add names.
+                    # Even if cleanup times out, their content remains unstaged.
                     unstaged = _unstage(root, carried, t)
                     kept = "" if unstaged.returncode == 0 else " (and they could not be unstaged)"
                     result.commit_error = (f"{why}; {len(carried)} opted-in file(s) not committed{kept}, "
