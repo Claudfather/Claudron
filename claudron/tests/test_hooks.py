@@ -691,11 +691,12 @@ class TestInstallRefusesWhatItCannotMerge:
 
 
 class TestHookRecallScope:
+    def test_recall_scope_names_are_in_the_contract(self):
+        names = code_values(section(CLI_CONTRACT, "Environment"))
+        assert {hooks_mod.RECALL_FLEET_ENV, hooks_mod.RECALL_PROJECT_ENV} <= set(names)
+
     @pytest.mark.parametrize("declared_fleet", [" sample-fleet ", "unknown"])
     def test_fleet_alone_selects_its_notes_by_membership(self, vault_dir, monkeypatch, capsys, declared_fleet):
-        # Use the declared setting names from the contract through normal hook dispatch.
-        names = code_values(section(CLI_CONTRACT, "Environment"))
-        assert "CLAUDRON_RECALL_FLEET" in names and "CLAUDRON_RECALL_PROJECT" in names
         monkeypatch.setenv("CLAUDRON_RECALL_FLEET", declared_fleet)
         monkeypatch.setenv("CLAUDRON_RECALL_PROJECT", " ")
         fleet = vault_dir / "sample-fleet"
@@ -742,8 +743,21 @@ class TestHookRecallScope:
                 (root / "shared" / f"note-{i}.md").write_text(
                     f"---\ntitle: sample-project\nmaturity: verified\n---\n\nFrom {fleet}.\n"
                 )
+        from claudron.knowledge import build_index
+        from claudron.vault import detect
+
+        build_index(detect(vault_dir))
+        read = Path.read_text
+        opened = []
+
+        def record_read(path, *args, **kwargs):
+            opened.append(path)
+            return read(path, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "read_text", record_read)
         monkeypatch.setattr(sys, "stdin", io.StringIO('{"source":"startup"}'))
         assert main(["--vault", str(vault_dir), "hook", "session-start"]) == 0
         brief = capsys.readouterr().out
         assert "From chosen." in brief
         assert "From another." not in brief
+        assert not any(path.is_relative_to(vault_dir / "another/shared") for path in opened)

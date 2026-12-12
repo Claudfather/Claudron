@@ -39,6 +39,9 @@ from .session import derive_project, recall, render_brief
 from .sync import SyncError, escape_controls, left_behind_line, pull_ff_only, sync
 from .vault import Vault, detect
 
+RECALL_PROJECT_ENV = "CLAUDRON_RECALL_PROJECT"
+RECALL_FLEET_ENV = "CLAUDRON_RECALL_FLEET"
+
 SESSION_START_PULL_TIMEOUT = 2.0  # seconds — the SessionStart latency budget
 CODEX_SESSION_END_PUSH_TIMEOUT = 2.0  # per Git operation, inside the native 3 s teardown cap
 SESSION_END_PUSH_TIMEOUT = 10.0  # Claude default bounded teardown — a hang isn't an error,
@@ -129,8 +132,8 @@ def session_start_brief(vault: Vault, session_id: str | None = None) -> str:
     # cannot see. Caught live: machine B's first brief about a project
     # born on machine A came back empty.
     vault = detect(vault.root) or vault
-    project = os.environ.get("CLAUDRON_RECALL_PROJECT", "").strip()
-    fleet = os.environ.get("CLAUDRON_RECALL_FLEET", "").strip()
+    project = os.environ.get(RECALL_PROJECT_ENV, "").strip()
+    fleet = os.environ.get(RECALL_FLEET_ENV, "").strip()
     if project or fleet:
         data = recall(vault, project=project or None, fleet=fleet or None, restrict_tiers=True)
     else:

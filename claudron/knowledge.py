@@ -578,7 +578,8 @@ def lookup(
     *,
     project: str | None = None,
     fleet: str | None = None,
-    limit: int = 5,
+    limit: int | None = 5,
+    restrict_tiers: bool = False,
     include_archived: bool = False,
     include_expired: bool = False,
     tier_b: bool = True,
@@ -595,7 +596,9 @@ def lookup(
 
     ``tier_b=False`` restricts to the frontmatter index — no full-text
     body scan. Hot-path callers (recall at every SessionStart) use it for
-    implicit queries where an O(vault) scan would mostly be discarded.
+    implicit queries where an O(vault) scan would mostly be discarded. A
+    restricted search opens matches only from the shared and selected tiers.
+    A limit of None returns all eligible matches.
     """
     effective_day = as_of or date.today()
     index = ensure_index(vault)
@@ -604,7 +607,14 @@ def lookup(
     results: list[KnowledgeResult] = []
     best_a_score = 0
 
+    eligible = {"shared"}
+    if project:
+        eligible.add(f"project:{project}")
+    if fleet:
+        eligible.add(f"fleet:{fleet}")
     for entry in index.get("entries", []):
+        if restrict_tiers and entry.get("tier", "shared") not in eligible:
+            continue
         if _is_excluded(entry, include_archived, include_expired, as_of=effective_day):
             continue
         if entry.get("tier") == "personal" or entry.get("type") == "person":
@@ -631,7 +641,7 @@ def lookup(
     # ── Tier B: full-text fallback ──
     if tier_b and best_a_score < TIER_A_THRESHOLD:
         result_by_path = {r.doc.source_path: r for r in results}
-        for doc in _collect_all_docs(vault, project=project, fleet=fleet):
+        for doc in _collect_all_docs(vault, project=project, fleet=fleet, restrict_tiers=restrict_tiers):
             if doc.note_type == "person" or _is_doc_excluded(
                 doc, include_archived, include_expired, as_of=effective_day,
             ):
@@ -675,6 +685,7 @@ def _collect_all_docs(
     *,
     project: str | None = None,
     fleet: str | None = None,
+    restrict_tiers: bool = False,
 ) -> list[KnowledgeDoc]:
     """Collect docs from all tiers in search order."""
     docs: list[KnowledgeDoc] = []
@@ -682,7 +693,7 @@ def _collect_all_docs(
     # Project-local (most specific)
     if project and project in vault.projects:
         docs.extend(walk_knowledge_tier(vault.projects[project], f"project:{project}"))
-    else:
+    elif not restrict_tiers:
         # No project scope — include all projects at lower priority
         for name, proj_path in vault.projects.items():
             docs.extend(walk_knowledge_tier(proj_path, f"project:{name}"))
@@ -695,6 +706,9 @@ def _collect_all_docs(
     # Vault shared (always)
     for subdir in SHARED_SUBDIRS:
         docs.extend(walk_knowledge_tier(vault.shared / subdir, "shared"))
+
+    if restrict_tiers:
+        return docs
 
     # Unrecognized root dirs (the `other:` hatch). A `.claudron-system` container
     # is a recognized tier, not `other:` — exclude it so its nested fleets and

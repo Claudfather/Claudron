@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import os
 import re
-import sys
 from datetime import date
 from pathlib import Path
 
@@ -129,11 +128,11 @@ def recall(
     """Assemble the recall data: conventions + project notes + relevant
     shared notes. Pure data; rendering/budgeting lives in render_brief.
 
-    Without a project, fleet or query the note sections are empty. A declared
-    hook scope restricts matches to shared notes and the selected tiers.
-    Only a reviewed note (verified or canonical) enters ``notes``. Every
-    other note goes to ``unverified`` (newest
-    first, at most :data:`UNVERIFIED_LIMIT`), with ``unverified_more`` counting
+    A fleet alone selects its shared notes by membership. With no project,
+    fleet or query the note sections are empty. ``restrict_tiers`` limits
+    relevance matches to shared notes and the selected project and fleet tiers.
+    Only reviewed notes enter ``notes``. Other matches enter ``unverified``,
+    newest first, up to :data:`UNVERIFIED_LIMIT`; ``unverified_more`` counts
     the rest. ``conventions`` is CONVENTIONS.md's body only while the file is
     reviewed; when it is there but not reviewed, ``conventions_unreviewed`` names
     it (vault-relative), so the brief can say why. recall() itself never pulls:
@@ -210,20 +209,14 @@ def recall(
     terms = query or project
     if terms:
         shared_added = 0
-        eligible = {"shared"}
-        if project:
-            eligible.add(f"project:{project}")
-        if fleet:
-            eligible.add(f"fleet:{fleet}")
-        # lookup ranks the whole index. With a declared scope, apply the tier
-        # filter before the per-tier limit so other fleets cannot fill it.
+        # The floor and the membership pass drop some matches. For a declared
+        # scope, inspect every eligible match to keep the unverified count.
         for result in lookup(
-            terms, vault, limit=sys.maxsize if restrict_tiers else limit * 2 + len(seen),
+            terms, vault, limit=None if restrict_tiers else limit * 2 + len(seen),
+            project=project if restrict_tiers else None, fleet=fleet, restrict_tiers=restrict_tiers,
             tier_b=query is not None, as_of=effective_day,
             include_external=True,  # external drafts are routed to their own block, not dropped
         ):
-            if restrict_tiers and result.doc.tier not in eligible:
-                continue
             if result.score < RECALL_ABSTENTION_FLOOR:
                 continue
             entry = _entry(result.doc, vault, score=result.score)
