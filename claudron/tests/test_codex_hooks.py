@@ -16,7 +16,7 @@ from claudron.vault import detect
 
 @pytest.mark.parametrize('agent_cli', ['claude', 'codex'])
 def test_compact_stdout_once_per_session_and_precompact_is_noninjecting(vault_dir, monkeypatch, capsys, agent_cli):
-    monkeypatch.setattr(hooks, 'session_start_brief', lambda *_: 'Recall stays first.')
+    monkeypatch.setattr(hooks, 'render_brief', lambda *_: 'Recall stays first.')
     monkeypatch.setattr(hooks.tempfile, 'gettempdir', lambda: str(vault_dir.parent))
     args = ['--vault', str(vault_dir), '--agent-cli', agent_cli, 'hook']
     payload = {'session_id': 'example-session', 'source': 'compact'}
@@ -37,7 +37,7 @@ def test_compact_stdout_once_per_session_and_precompact_is_noninjecting(vault_di
 
 @pytest.mark.parametrize('source', ['startup', 'resume', 'clear', None, '', 'unknown'])
 def test_other_start_sources_do_not_prompt(vault_dir, monkeypatch, capsys, source):
-    monkeypatch.setattr(hooks, 'session_start_brief', lambda *_: '')
+    monkeypatch.setattr(hooks, 'render_brief', lambda *_: '')
     monkeypatch.setattr('sys.stdin', io.StringIO(json.dumps({'source': source, 'session_id': 's'})))
     assert main(['--vault', str(vault_dir), 'hook', 'session-start']) == 0
     assert capsys.readouterr().out == ''
@@ -45,7 +45,7 @@ def test_other_start_sources_do_not_prompt(vault_dir, monkeypatch, capsys, sourc
 
 @pytest.mark.parametrize('session_id', [None, '', '../escape', '/absolute', ['s'], 1, 'x' * 129])
 def test_invalid_session_id_never_creates_marker_or_capture(vault_dir, monkeypatch, capsys, session_id):
-    monkeypatch.setattr(hooks, 'session_start_brief', lambda *_: '')
+    monkeypatch.setattr(hooks, 'render_brief', lambda *_: '')
     monkeypatch.setattr(hooks.tempfile, 'gettempdir', lambda: str(vault_dir.parent))
     monkeypatch.setattr('sys.stdin', io.StringIO(json.dumps({'source': 'compact', 'session_id': session_id})))
     assert main(['--vault', str(vault_dir), 'hook', 'session-start']) == 0
@@ -66,7 +66,7 @@ def test_claim_is_atomic_and_namespaced(vault_dir, tmp_path, monkeypatch):
 
 
 def test_marker_failure_preserves_brief_without_prompt(vault_dir, tmp_path, monkeypatch, capsys):
-    monkeypatch.setattr(hooks, 'session_start_brief', lambda *_: 'Brief')
+    monkeypatch.setattr(hooks, 'render_brief', lambda *_: 'Brief')
     monkeypatch.setattr(hooks.tempfile, 'gettempdir', lambda: str(tmp_path / 'absent'))
     monkeypatch.setattr('sys.stdin', io.StringIO('{"source":"compact","session_id":"s"}'))
     assert main(['--vault', str(vault_dir), 'hook', 'session-start']) == 0
@@ -75,7 +75,7 @@ def test_marker_failure_preserves_brief_without_prompt(vault_dir, tmp_path, monk
 
 @pytest.mark.parametrize('wire', ['[]', 'null', '"text"', '{'])
 def test_malformed_hook_input_fails_open(vault_dir, monkeypatch, capsys, wire):
-    monkeypatch.setattr(hooks, 'session_start_brief', lambda *_: 'Must not inject for malformed input')
+    monkeypatch.setattr(hooks, 'render_brief', lambda *_: 'Must not inject for malformed input')
     monkeypatch.setattr('sys.stdin', io.StringIO(wire))
     assert main(['--vault', str(vault_dir), 'hook', 'session-start']) == 0
     assert capsys.readouterr().out == ''
@@ -148,7 +148,7 @@ def test_codex_malformed_settings_refused_or_empty_event_repaired(vault_dir, tmp
 @pytest.mark.parametrize('path', sorted((Path(__file__).parent / 'fixtures/codex').glob('*-*.json')))
 def test_actual_native_lifecycle_fixtures(path, vault_dir, tmp_path, monkeypatch, capsys):
     payload = json.loads(path.read_text())
-    monkeypatch.setattr(hooks, 'session_start_brief', lambda *_: 'Recall')
+    monkeypatch.setattr(hooks, 'render_brief', lambda *_: 'Recall')
     monkeypatch.setattr(hooks.tempfile, 'gettempdir', lambda: str(tmp_path))
     monkeypatch.setattr(hooks, 'hook_session_end', lambda *_, **__: 0)
     # Use the real recorded key/types through normal CLI dispatch, not fixture-made fields.

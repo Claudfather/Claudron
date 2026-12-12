@@ -51,7 +51,7 @@ _wait_deadline: ContextVar[float | None] = ContextVar("vault_lock_deadline", def
 
 
 class VaultLockTimeout(TimeoutError):
-    """Another writer held the vault lock past the caller's deadline."""
+    """Another writer held a lock past the caller's deadline."""
 
 
 @contextmanager
@@ -68,7 +68,10 @@ def limit_lock_wait(seconds: float) -> Iterator[float]:
         _wait_deadline.reset(previous)
 
 
-def _acquire(fd: int) -> None:
+def acquire_file_lock(fd: int) -> None:
+    """Hold an exclusive lock until close or unlock, honoring the active wait deadline."""
+    if fcntl is None:  # pragma: no cover - Windows
+        return
     deadline = _wait_deadline.get()
     if deadline is None:
         fcntl.flock(fd, fcntl.LOCK_EX)
@@ -122,8 +125,9 @@ def vault_write_lock(vault) -> Iterator[None]:
     per thread).
 
     Every mutator holds this across its read-modify-write of the index (and sync
-    across its git ops) so concurrent writers can't clobber the index. Blocking
-    (``LOCK_EX``); a dead holder is released by the kernel. Re-entrant: if this
+    across its git ops) so concurrent writers can't clobber the index. An active
+    ``limit_lock_wait`` bounds acquisition; other callers block until available.
+    A dead holder is released by the kernel. Re-entrant: if this
     thread already holds the lock (capture → ``ensure_index`` → ``build_index``),
     the inner acquisition is a no-op instead of a self-deadlock. A no-op where
     ``fcntl`` is unavailable.
@@ -155,7 +159,7 @@ def vault_write_lock(vault) -> Iterator[None]:
         yield
         return
     try:
-        _acquire(fh.fileno())
+        acquire_file_lock(fh.fileno())
         held.add(key)
         yield
     finally:

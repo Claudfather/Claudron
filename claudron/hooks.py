@@ -28,16 +28,24 @@ import json
 import re
 import os
 import shlex
+import stat
 import sys
 import tempfile
+from collections.abc import Callable, Iterator
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
+from typing import BinaryIO
 
 from . import ops
+from .locking import VaultLockTimeout, acquire_file_lock, limit_lock_wait
 from .session import derive_project, recall, render_brief
 from .sync import SyncError, escape_controls, left_behind_line, limit_sync_time, pull_ff_only, sync
 from .vault import Vault, detect
+
+RECALL_PROJECT_ENV = "CLAUDRON_RECALL_PROJECT"
+RECALL_FLEET_ENV = "CLAUDRON_RECALL_FLEET"
 
 SESSION_START_PULL_TIMEOUT = 2.0  # seconds — the SessionStart latency budget
 SESSION_END_PUSH_TIMEOUT = 10.0  # Claude sync deadline, in seconds
@@ -89,16 +97,19 @@ def _stdin_payload() -> dict | None:
         return None
 
 
-def session_start_brief(vault: Vault, session_id: str | None = None) -> str:
+@limit_lock_wait(SESSION_START_PULL_TIMEOUT)
+def session_start_brief(vault: Vault, session_id: str | None = None,
+                        serve: Callable[[str], bool] | None = None) -> str:
     """The order-sensitive SessionStart composition: bounded pull, THEN
     recall (pull must precede recall or machine B briefs stale — the
     epic's acceptance-test invariant). The session-layer seam both the
     hook and any future door (E3) call; sync degradation never blocks
-    the brief."""
+    the brief. An adapter may deliver it with ``serve``, returning false to skip
+    a duplicate and its recall.served event."""
     try:
         # FAST-FORWARD ONLY, never `sync(pull=True)` (#156). That call commits
         # whatever is on disk and then rebases in the live tree, on THIS budget
-        # -- and SessionStart fires on startup, resume, clear AND compaction, so
+        # -- and SessionStart pulls on every source, including resume and fork, so
         # a long-running bot rewrote its own vault at an unpredictable moment
         # mid-session. A 2 s budget has exactly two outcomes against a rebase:
         # nothing to do, or killed part-way with HEAD detached. `fetch` writes
@@ -123,7 +134,7 @@ def session_start_brief(vault: Vault, session_id: str | None = None) -> str:
                 vault, "session-start",
                 f"quarantined this pull: {', '.join(result.quarantined)}",
             )
-    except SyncError as exc:
+    except (SyncError, VaultLockTimeout) as exc:
         _log(vault, "session-start", f"pull --ff-only skipped: {exc}")
     # Re-detect after the pull: Vault is a frozen snapshot, and a pull can
     # introduce whole tiers (a project dir first created on another
@@ -131,8 +142,15 @@ def session_start_brief(vault: Vault, session_id: str | None = None) -> str:
     # cannot see. Caught live: machine B's first brief about a project
     # born on machine A came back empty.
     vault = detect(vault.root) or vault
-    data = recall(vault, project=derive_project())
+    project = os.environ.get(RECALL_PROJECT_ENV, "").strip()
+    fleet = os.environ.get(RECALL_FLEET_ENV, "").strip()
+    if project or fleet:
+        data = recall(vault, project=project or None, fleet=fleet or None, restrict_tiers=True)
+    else:
+        data = recall(vault, project=derive_project(vault_root=vault.root))
     brief = render_brief(data)
+    if serve is not None and not serve(brief):
+        return ""
     # The session's ops log (#200 §5): what this session was shown, trusted apart from unreviewed. Only
     # what the brief kept: the budget drops notes, and each rendered line ends with its `path`.
     # Each rendered note line ENDS with its backticked path; a path quoted in a summary doesn't count.
@@ -148,12 +166,74 @@ def session_start_brief(vault: Vault, session_id: str | None = None) -> str:
     return brief
 
 
+def _session_key(vault: Vault, sid: str | None, agent_cli: str) -> str | None:
+    if sid is None or ops._ID_RE.fullmatch(sid) is None:
+        return None
+    fields = json.dumps([str(vault.root.resolve()), agent_cli, sid]).encode()
+    return hashlib.sha256(fields).hexdigest()
+
+
+def _brief_receipt_path(key: str) -> Path | None:
+    """A per-user temporary directory keeps other local users out of receipt state."""
+    uid = os.getuid() if hasattr(os, "getuid") else None
+    directory = Path(tempfile.gettempdir()) / (f"claudron-briefs-{uid}" if uid is not None else "claudron-briefs")
+    directory.mkdir(mode=0o700, exist_ok=True)
+    info = directory.lstat()
+    if not stat.S_ISDIR(info.st_mode) or (uid is not None and (info.st_uid != uid or info.st_mode & 0o077)):
+        return None
+    return directory / key
+
+
+@contextmanager
+def _locked_brief_receipt(key: str | None) -> Iterator[BinaryIO | None]:
+    """Lock this session's digest across comparison, stdout flush and update."""
+    with ExitStack() as files:
+        receipt = None
+        if key is not None:
+            try:
+                path = _brief_receipt_path(key)
+                if path is not None and not path.is_symlink():
+                    flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0)
+                    fd = os.open(path, flags, 0o600)
+                    stream = files.enter_context(os.fdopen(fd, "r+b", buffering=0))
+                    if stat.S_ISREG(os.fstat(fd).st_mode):
+                        with limit_lock_wait(0.25):
+                            acquire_file_lock(fd)
+                        receipt = stream
+            except OSError:
+                pass
+        yield receipt
+
+
+def _emit_brief(brief: str, key: str | None, restored: bool) -> bool:
+    """Flush before remembering the digest. Unusable state permits delivery."""
+    digest = hashlib.sha256(brief.encode()).hexdigest().encode("ascii")
+    with _locked_brief_receipt(key) as receipt:
+        if restored and receipt is not None:
+            try:
+                if receipt.read(len(digest) + 1) == digest:
+                    return False
+            except OSError:
+                pass
+        if brief:
+            print(brief, flush=True)
+        if receipt is not None:
+            try:
+                receipt.seek(0)
+                receipt.write(digest)
+                receipt.truncate()
+            except OSError:
+                pass
+    return True
+
+
 def hook_session_start(vault: Vault, payload: dict, *, agent_cli: str = "claude") -> int:
     """Emit the session brief on stdout (fail-open, like every hook)."""
-    brief = session_start_brief(vault, _session_id(payload))
+    sid = _session_id(payload)
+    key = _session_key(vault, sid, agent_cli)
+    restored = payload.get("source") in ("resume", "fork")
+    session_start_brief(vault, sid, lambda brief: _emit_brief(brief, key, restored))
     prompt = capture_prompt(vault, payload, agent_cli)
-    if brief:
-        print(brief)
     if prompt:
         print(prompt)
     return 0
@@ -166,12 +246,12 @@ def capture_prompt(vault: Vault, payload: dict, agent_cli: str) -> str:
     vault and agent CLI. Markers remain temporary, like the earlier hook's
     once-per-session state; this adds no vault layout requirement.
     """
-    sid = _session_id(payload)
-    if (payload.get("source") != "compact" or sid is None
-            or ops._ID_RE.fullmatch(sid) is None):
+    if payload.get("source") != "compact":
         return ""
-    key = json.dumps([str(vault.root.resolve()), agent_cli, sid]).encode()
-    marker = Path(tempfile.gettempdir()) / ("claudron-capture-" + hashlib.sha256(key).hexdigest())
+    key = _session_key(vault, _session_id(payload), agent_cli)
+    if key is None:
+        return ""
+    marker = Path(tempfile.gettempdir()) / ("claudron-capture-" + key)
     try:
         fd = os.open(marker, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         os.close(fd)
