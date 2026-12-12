@@ -35,6 +35,7 @@ from datetime import datetime
 from pathlib import Path
 
 from . import ops
+from .locking import VaultLockTimeout, limit_lock_wait
 from .session import derive_project, recall, render_brief
 from .sync import SyncError, escape_controls, left_behind_line, pull_ff_only, sync
 from .vault import Vault, detect
@@ -87,6 +88,7 @@ def _stdin_payload() -> dict | None:
         return None
 
 
+@limit_lock_wait(SESSION_START_PULL_TIMEOUT)
 def session_start_brief(vault: Vault, session_id: str | None = None) -> str:
     """The order-sensitive SessionStart composition: bounded pull, THEN
     recall (pull must precede recall or machine B briefs stale — the
@@ -96,7 +98,7 @@ def session_start_brief(vault: Vault, session_id: str | None = None) -> str:
     try:
         # FAST-FORWARD ONLY, never `sync(pull=True)` (#156). That call commits
         # whatever is on disk and then rebases in the live tree, on THIS budget
-        # -- and SessionStart fires on startup, resume, clear AND compaction, so
+        # -- and SessionStart pulls on startup, clear and compaction, so
         # a long-running bot rewrote its own vault at an unpredictable moment
         # mid-session. A 2 s budget has exactly two outcomes against a rebase:
         # nothing to do, or killed part-way with HEAD detached. `fetch` writes
@@ -121,7 +123,7 @@ def session_start_brief(vault: Vault, session_id: str | None = None) -> str:
                 vault, "session-start",
                 f"quarantined this pull: {', '.join(result.quarantined)}",
             )
-    except SyncError as exc:
+    except (SyncError, VaultLockTimeout) as exc:
         _log(vault, "session-start", f"pull --ff-only skipped: {exc}")
     # Re-detect after the pull: Vault is a frozen snapshot, and a pull can
     # introduce whole tiers (a project dir first created on another
@@ -148,6 +150,8 @@ def session_start_brief(vault: Vault, session_id: str | None = None) -> str:
 
 def hook_session_start(vault: Vault, payload: dict, *, agent_cli: str = "claude") -> int:
     """Emit the session brief on stdout (fail-open, like every hook)."""
+    if payload.get("source") in ("resume", "fork"):
+        return 0
     brief = session_start_brief(vault, _session_id(payload))
     prompt = capture_prompt(vault, payload, agent_cli)
     if brief:

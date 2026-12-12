@@ -51,6 +51,46 @@ def fake_home(tmp_path: Path, monkeypatch):
 
 
 class TestSessionStartHook:
+    @pytest.mark.parametrize("agent_cli", ["claude", "codex"])
+    @pytest.mark.parametrize("source", ["resume", "fork"])
+    def test_restored_context_skips_brief_and_pull(self, vault_dir, monkeypatch, capsys, source, agent_cli):
+        (vault_dir / "_shared/CONVENTIONS.md").write_text("---\nmaturity: verified\n---\n\nFixture brief\n")
+        calls = []
+        pull = hooks_mod.pull_ff_only
+
+        def counted_pull(*args, **kwargs):
+            calls.append("pull")
+            return pull(*args, **kwargs)
+
+        monkeypatch.setattr(hooks_mod, "pull_ff_only", counted_pull)
+        args = ["--vault", str(vault_dir), "--agent-cli", agent_cli, "hook", "session-start"]
+        brief = "## Vault conventions\n\nFixture brief\n"
+        for event, expected in [("startup", brief), (source, ""), ("clear", brief)]:
+            monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps({"source": event, "session_id": "sample"})))
+            assert main(args) == 0
+            assert capsys.readouterr().out == expected
+        assert len(calls) == 2
+
+    def test_contended_start_serves_local_notes_with_a_cold_index(self, vault_dir, tmp_path):
+        pytest.importorskip("fcntl")
+        from claudron.locking import vault_write_lock
+        from claudron.vault import detect
+
+        _hgit(vault_dir, "init", "-q")
+        project = tmp_path / "sample-project"
+        project.mkdir()
+        (vault_dir / "_shared/knowledge/sample.md").write_text(
+            "---\ntitle: sample-project\nmaturity: verified\n---\n\nLocal finding.\n"
+        )
+        command = [sys.executable, "-m", "claudron.cli", "--vault", str(vault_dir), "hook", "session-start"]
+        with vault_write_lock(detect(vault_dir)):
+            run = subprocess.run(command, input='{"source":"startup"}', cwd=project, text=True,
+                                 capture_output=True, timeout=SESSION_START_PULL_TIMEOUT + 2)
+            assert run.returncode == 0 and not run.stderr
+            assert "Local finding." in run.stdout
+            assert not (vault_dir / ".claudron/index.json").exists()
+        assert "lock" in (vault_dir / ".claudron/hooks.log").read_text().lower()
+
     def test_emits_brief_on_stdout(self, vault_dir: Path, capsys, monkeypatch):
         (vault_dir / "_shared" / "CONVENTIONS.md").write_text(
             "---\nmaturity: verified\n---\n\n# Conventions\n\n- Supersede, never delete.\n"

@@ -281,6 +281,11 @@ contended: `R-capture-prompt`.
 
 ### Ordering, and the budget each brief owes
 
+- SessionStart with `source=resume` or `source=fork` emits nothing and skips
+  the pull. A restored thread uses its existing context. To read current vault
+  knowledge on that thread, including one started before hook installation,
+  run `claudron recall`. Startup, clear and compact request a fresh brief.
+  A payload without a recognized source keeps the ordinary pull and recall.
 - **A bounded fast-forward-only pull precedes `recall`.** Recall
   reads the working tree, so recalling first briefs a second machine on state
   it already superseded. The engine also re-detects the vault after the pull —
@@ -461,7 +466,7 @@ SessionEnd has the shorter budget in its own section):
 <!-- doc-parity: HOOK_TIMEOUTS -->
 | Event | Bounded operation | Budget | On expiry |
 |---|---|---|---|
-| `session-start` | Fast-forward-only pull | `2.0s` | Pull abandoned; the brief renders from local state. |
+| `session-start` | Fast-forward-only pull, vault write-lock wait | `2.0s` per Git call and one shared lock-wait deadline | Skip a contended pull and render local notes. If the index needs a write while the lock is busy, build it in memory for this read. |
 | `pre-compact` | none — noninjecting ownership claim | — | — |
 | `session-end` | Claude `sync --push` | `10.0s` | Push abandoned; local commits remain for a later successful push or scheduled/manual sync. |
 

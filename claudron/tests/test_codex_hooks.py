@@ -156,7 +156,7 @@ def test_actual_native_lifecycle_fixtures(path, vault_dir, tmp_path, monkeypatch
     monkeypatch.setattr('sys.stdin', io.StringIO(json.dumps(payload)))
     assert main(['--vault', str(vault_dir), '--agent-cli', 'codex', 'hook', event]) == 0
     out = capsys.readouterr().out
-    if event == 'session-start':
+    if event == 'session-start' and payload['source'] not in ('resume', 'fork'):
         assert out.startswith('Recall\n')
         assert ('claudron capture --stdin' in out) == (payload['source'] == 'compact')
     else:

@@ -31,7 +31,9 @@ from __future__ import annotations
 import os
 import tempfile
 import threading
+import time
 from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Iterator
 
@@ -45,6 +47,41 @@ except ImportError:  # pragma: no cover - Windows
 # their separate file descriptions, while the *same* thread re-entering is a
 # no-op. Claudron's write path is single-threaded; this is belt-and-suspenders.
 _reentry = threading.local()
+_wait_deadline: ContextVar[float | None] = ContextVar("vault_lock_deadline", default=None)
+
+
+class VaultLockTimeout(TimeoutError):
+    """Another writer held the vault lock past the caller's deadline."""
+
+
+@contextmanager
+def limit_lock_wait(seconds: float) -> Iterator[float]:
+    """Share one deadline across all lock acquisitions in this hook invocation."""
+    deadline = time.monotonic() + seconds
+    outer = _wait_deadline.get()
+    if outer is not None:
+        deadline = min(outer, deadline)
+    previous = _wait_deadline.set(deadline)
+    try:
+        yield deadline
+    finally:
+        _wait_deadline.reset(previous)
+
+
+def _acquire(fd: int) -> None:
+    deadline = _wait_deadline.get()
+    if deadline is None:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        return
+    while True:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return
+        except BlockingIOError:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise VaultLockTimeout("vault write lock wait timed out") from None
+            time.sleep(min(0.025, remaining))
 
 
 def atomic_write_text(path: Path, text: str) -> None:
@@ -118,7 +155,7 @@ def vault_write_lock(vault) -> Iterator[None]:
         yield
         return
     try:
-        fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+        _acquire(fh.fileno())
         held.add(key)
         yield
     finally:
