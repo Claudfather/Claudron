@@ -163,7 +163,13 @@ def _signal_group(pid: int, sig: int) -> bool:
     try:
         os.killpg(pid, sig)
     except ProcessLookupError:
-        return False  # every member has already exited
+        return False
+    except PermissionError:
+        # Darwin can report EPERM while a killed orphan is being reaped.
+        # Keep waiting up to the cleanup deadline on a signal-0 probe.
+        if sig == 0:
+            return True
+        raise
     return True
 
 
