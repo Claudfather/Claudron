@@ -28,14 +28,16 @@ import json
 import re
 import os
 import shlex
+import stat
 import sys
 import tempfile
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
 from . import ops
-from .locking import VaultLockTimeout, limit_lock_wait
+from .locking import VaultLockTimeout, atomic_write_text, limit_lock_wait
 from .session import derive_project, recall, render_brief
 from .sync import SyncError, escape_controls, left_behind_line, pull_ff_only, sync
 from .vault import Vault, detect
@@ -89,12 +91,14 @@ def _stdin_payload() -> dict | None:
 
 
 @limit_lock_wait(SESSION_START_PULL_TIMEOUT)
-def session_start_brief(vault: Vault, session_id: str | None = None) -> str:
+def session_start_brief(vault: Vault, session_id: str | None = None,
+                        serve: Callable[[str], bool] | None = None) -> str:
     """The order-sensitive SessionStart composition: bounded pull, THEN
     recall (pull must precede recall or machine B briefs stale — the
     epic's acceptance-test invariant). The session-layer seam both the
     hook and any future door (E3) call; sync degradation never blocks
-    the brief."""
+    the brief. An adapter may deliver it with ``serve``, returning false to skip
+    a duplicate and its recall.served event."""
     try:
         # FAST-FORWARD ONLY, never `sync(pull=True)` (#156). That call commits
         # whatever is on disk and then rebases in the live tree, on THIS budget
@@ -133,6 +137,8 @@ def session_start_brief(vault: Vault, session_id: str | None = None) -> str:
     vault = detect(vault.root) or vault
     data = recall(vault, project=derive_project())
     brief = render_brief(data)
+    if serve is not None and not serve(brief):
+        return ""
     # The session's ops log (#200 §5): what this session was shown, trusted apart from unreviewed. Only
     # what the brief kept: the budget drops notes, and each rendered line ends with its `path`.
     # Each rendered note line ENDS with its backticked path; a path quoted in a summary doesn't count.
@@ -148,14 +154,54 @@ def session_start_brief(vault: Vault, session_id: str | None = None) -> str:
     return brief
 
 
+def _session_key(vault: Vault, sid: str | None, agent_cli: str) -> str | None:
+    if sid is None or ops._ID_RE.fullmatch(sid) is None:
+        return None
+    fields = json.dumps([str(vault.root.resolve()), agent_cli, sid]).encode()
+    return hashlib.sha256(fields).hexdigest()
+
+
+def _brief_receipt(key: str) -> Path | None:
+    """A per-user temporary directory keeps other local users out of receipt state."""
+    uid = os.getuid() if hasattr(os, "getuid") else None
+    directory = Path(tempfile.gettempdir()) / (f"claudron-briefs-{uid}" if uid is not None else "claudron-briefs")
+    directory.mkdir(mode=0o700, exist_ok=True)
+    info = directory.lstat()
+    if not stat.S_ISDIR(info.st_mode) or (uid is not None and (info.st_uid != uid or info.st_mode & 0o077)):
+        return None
+    return directory / key
+
+
+def _emit_brief(brief: str, key: str | None, restored: bool) -> bool:
+    """Flush the brief before remembering its digest. Missing or invalid state permits delivery."""
+    receipt = None
+    digest = hashlib.sha256(brief.encode()).hexdigest()
+    if key is not None:
+        try:
+            receipt = _brief_receipt(key)
+            if restored and receipt is not None and stat.S_ISREG(receipt.lstat().st_mode):
+                with receipt.open("rb") as stream:
+                    if stream.read(len(digest) + 1) == digest.encode("ascii"):
+                        return False
+        except OSError:
+            pass
+    if brief:
+        print(brief, flush=True)
+    if receipt is not None:
+        try:
+            atomic_write_text(receipt, digest)
+        except OSError:
+            pass
+    return True
+
+
 def hook_session_start(vault: Vault, payload: dict, *, agent_cli: str = "claude") -> int:
     """Emit the session brief on stdout (fail-open, like every hook)."""
-    if payload.get("source") in ("resume", "fork"):
-        return 0
-    brief = session_start_brief(vault, _session_id(payload))
+    sid = _session_id(payload)
+    key = _session_key(vault, sid, agent_cli)
+    restored = payload.get("source") in ("resume", "fork")
+    session_start_brief(vault, sid, lambda brief: _emit_brief(brief, key, restored))
     prompt = capture_prompt(vault, payload, agent_cli)
-    if brief:
-        print(brief)
     if prompt:
         print(prompt)
     return 0
@@ -168,12 +214,12 @@ def capture_prompt(vault: Vault, payload: dict, agent_cli: str) -> str:
     vault and agent CLI. Markers remain temporary, like the earlier hook's
     once-per-session state; this adds no vault layout requirement.
     """
-    sid = _session_id(payload)
-    if (payload.get("source") != "compact" or sid is None
-            or ops._ID_RE.fullmatch(sid) is None):
+    if payload.get("source") != "compact":
         return ""
-    key = json.dumps([str(vault.root.resolve()), agent_cli, sid]).encode()
-    marker = Path(tempfile.gettempdir()) / ("claudron-capture-" + hashlib.sha256(key).hexdigest())
+    key = _session_key(vault, _session_id(payload), agent_cli)
+    if key is None:
+        return ""
+    marker = Path(tempfile.gettempdir()) / ("claudron-capture-" + key)
     try:
         fd = os.open(marker, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         os.close(fd)

@@ -365,15 +365,19 @@ def load_index(vault: Vault) -> dict | None:
     # Ghosts to drop — but a concurrent capture may have appended between our
     # read and now. Re-read under the write-lock and prune THAT, so we never
     # clobber the appended entry with our stale snapshot.
-    with vault_write_lock(vault):
-        fresh = _read_index_raw(vault)
-        if fresh is None:
-            return data
-        fresh["entries"] = [
-            e for e in fresh["entries"] if (vault.root / e.get("path", "")).exists()
-        ]
-        write_index(vault, fresh)
-        return fresh
+    try:
+        with vault_write_lock(vault):
+            fresh = _read_index_raw(vault)
+            if fresh is None:
+                return data
+            fresh["entries"] = [
+                e for e in fresh["entries"] if (vault.root / e.get("path", "")).exists()
+            ]
+            write_index(vault, fresh)
+            return fresh
+    except VaultLockTimeout:
+        # A bounded reader already has the live rows. Leave pruning to a writer.
+        return {**data, "entries": live}
 
 
 def index_divergence(vault: "Vault", *, quarantined: set[str] | None = None) -> dict:

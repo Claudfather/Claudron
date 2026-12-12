@@ -281,11 +281,16 @@ contended: `R-capture-prompt`.
 
 ### Ordering, and the budget each brief owes
 
-- SessionStart with `source=resume` or `source=fork` emits nothing and skips
-  the pull. A restored thread uses its existing context. To read current vault
-  knowledge on that thread, including one started before hook installation,
-  run `claudron recall`. Startup, clear and compact request a fresh brief.
-  A payload without a recognized source keeps the ordinary pull and recall.
+- On resume or fork, SessionStart refreshes the vault and compares the rendered
+  brief with the last one emitted for this vault, agent CLI and session ID.
+  An exact match emits nothing. A first, changed or reverted brief reaches
+  stdout. An empty recall also updates the comparison. Startup, clear, compact
+  and unknown sources always request a fresh brief.
+- This comparison uses a digest in local temporary state. Missing state or
+  an invalid session ID permits delivery. A fork with a new ID gets its own
+  first brief, even if it inherited the parent's. A host that discarded an
+  emitted brief can receive an empty unchanged resume. The hook cannot observe
+  the host's active context.
 - **A bounded fast-forward-only pull precedes `recall`.** Recall
   reads the working tree, so recalling first briefs a second machine on state
   it already superseded. The engine also re-detects the vault after the pull —
@@ -466,7 +471,7 @@ SessionEnd has the shorter budget in its own section):
 <!-- doc-parity: HOOK_TIMEOUTS -->
 | Event | Bounded operation | Budget | On expiry |
 |---|---|---|---|
-| `session-start` | Fast-forward-only pull, vault write-lock wait | `2.0s` per Git call and one shared lock-wait deadline | Skip a contended pull and render local notes. If the index needs a write while the lock is busy, build it in memory for this read. |
+| `session-start` | Fast-forward-only pull, vault write-lock wait | `2.0s` per Git call and one shared lock-wait deadline | Skip a contended pull and render local notes. Use an in-memory index view if the cache needs repair while the lock is busy. |
 | `pre-compact` | none — noninjecting ownership claim | — | — |
 | `session-end` | Claude `sync --push` | `10.0s` | Push abandoned; local commits remain for a later successful push or scheduled/manual sync. |
 
