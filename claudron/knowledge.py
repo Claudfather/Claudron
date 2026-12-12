@@ -18,7 +18,7 @@ from datetime import date
 from pathlib import Path
 from typing import NamedTuple
 
-from .locking import atomic_write_text, vault_write_lock
+from .locking import VaultLockTimeout, atomic_write_text, vault_write_lock
 from .schema import (
     LOOKUP_EXCLUDED,
     RELATIONS,
@@ -276,7 +276,12 @@ def ensure_index(vault: "Vault") -> dict:
     """A fresh index: loaded when current, rebuilt when stale/missing.
     The one home of the freshness policy (lookup and the write engine
     both go through it)."""
-    return load_index(vault) or build_index(vault)
+    try:
+        return load_index(vault) or build_index(vault)
+    except VaultLockTimeout:
+        # Only a lock holder may replace or prune the shared index. A bounded
+        # reader can still search the local files without writing the cache.
+        return _index_from_tree(vault)
 
 
 def _iter_indexable(vault: "Vault"):
@@ -295,6 +300,14 @@ def _iter_indexable(vault: "Vault"):
             yield md, tier, text
 
 
+def _index_from_tree(vault: "Vault") -> dict:
+    entries: list[dict] = []
+    for md, tier, text in _iter_indexable(vault):
+        fm, body = parse_frontmatter(text)
+        entries.append(index_entry(fm, body, md, tier, vault.root))
+    return {"schema_version": SCHEMA_VERSION, "entries": entries}
+
+
 def build_index(vault: "Vault") -> dict:
     """Build frontmatter-only index, write to ``.claudron/index.json``.
 
@@ -305,12 +318,7 @@ def build_index(vault: "Vault") -> dict:
     (capture → ensure_index → build_index) is a no-op acquisition, not a deadlock.
     """
     with vault_write_lock(vault):
-        entries: list[dict] = []
-        for md, tier, text in _iter_indexable(vault):
-            fm, body = parse_frontmatter(text)
-            entries.append(index_entry(fm, body, md, tier, vault.root))
-
-        index = {"schema_version": SCHEMA_VERSION, "entries": entries}
+        index = _index_from_tree(vault)
         write_index(vault, index)
         return index
 
@@ -357,15 +365,19 @@ def load_index(vault: Vault) -> dict | None:
     # Ghosts to drop — but a concurrent capture may have appended between our
     # read and now. Re-read under the write-lock and prune THAT, so we never
     # clobber the appended entry with our stale snapshot.
-    with vault_write_lock(vault):
-        fresh = _read_index_raw(vault)
-        if fresh is None:
-            return data
-        fresh["entries"] = [
-            e for e in fresh["entries"] if (vault.root / e.get("path", "")).exists()
-        ]
-        write_index(vault, fresh)
-        return fresh
+    try:
+        with vault_write_lock(vault):
+            fresh = _read_index_raw(vault)
+            if fresh is None:
+                return data
+            fresh["entries"] = [
+                e for e in fresh["entries"] if (vault.root / e.get("path", "")).exists()
+            ]
+            write_index(vault, fresh)
+            return fresh
+    except VaultLockTimeout:
+        # A bounded reader already has the live rows. Leave pruning to a writer.
+        return {**data, "entries": live}
 
 
 def index_divergence(vault: "Vault", *, quarantined: set[str] | None = None) -> dict:

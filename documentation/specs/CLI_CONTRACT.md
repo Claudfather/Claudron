@@ -295,6 +295,19 @@ contended: `R-capture-prompt`.
 
 ### Ordering, and the budget each brief owes
 
+- On resume or fork, SessionStart refreshes the vault and compares the rendered
+  brief with the last one emitted for this vault, agent CLI and session ID.
+  An exact match emits nothing. A first, changed or reverted brief reaches
+  stdout. An empty recall also updates the comparison. Startup, clear, compact
+  and unknown sources always request a fresh brief.
+- This comparison uses a digest in local temporary state. On systems with
+  file locking, concurrent hooks for the same session serialize comparison
+  and delivery after rendering. The receipt lock has a short wait bounded by
+  the remaining lock-wait budget. Missing state, an unavailable lock or an
+  invalid session ID permits delivery. A fork with a new ID gets its own
+  first brief, even if it inherited the parent's. A host that discarded an
+  emitted brief can receive an empty unchanged resume. The hook cannot observe
+  the host's active context.
 - **A bounded fast-forward-only pull precedes `recall`.** Recall
   reads the working tree, so recalling first briefs a second machine on state
   it already superseded. The engine also re-detects the vault after the pull —
@@ -475,7 +488,7 @@ SessionEnd has the shorter budget in its own section):
 <!-- doc-parity: HOOK_TIMEOUTS -->
 | Event | Bounded operation | Budget | On expiry |
 |---|---|---|---|
-| `session-start` | Fast-forward-only pull | `2.0s` | Pull abandoned; the brief renders from local state. |
+| `session-start` | Fast-forward-only pull, vault write-lock wait | `2.0s` per Git call and one shared lock-wait deadline | Skip a contended pull and render local notes. Use an in-memory index view if the cache needs repair while the lock is busy. |
 | `pre-compact` | none — noninjecting ownership claim | — | — |
 | `session-end` | Claude `sync --push` | `10.0s` | Push abandoned; local commits remain for a later successful push or scheduled/manual sync. |
 
@@ -877,7 +890,9 @@ vendor source; support for unobserved events is not promised by this snippet.
   `write.routed` (dedup) for what it asked for that didn't land, and
   `run.reverted`. A session's hooks log `recall.served` (the `trusted`,
   `drafts` and `unverified` paths the brief showed, after its budget) and
-  `sync.push` (`ok`, `detail`). Logging is best-effort and never fails the
+  `sync.push` (`ok`, `detail`). Empty recalls record empty path lists.
+  Suppressing a duplicate skips the corresponding `recall.served` event.
+  Logging is best-effort and never fails the
   write it logs; an id that isn't a safe directory name isn't logged, and
   nothing is logged in a git vault whose `.gitignore` lacks `.claudron/` (sync
   would otherwise commit the logs; `doctor --fix` adds the rule). Each of

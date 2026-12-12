@@ -51,6 +51,161 @@ def fake_home(tmp_path: Path, monkeypatch):
 
 
 class TestSessionStartHook:
+    @pytest.mark.parametrize("agent_cli", ["claude", "codex"])
+    @pytest.mark.parametrize("source", ["resume", "fork"])
+    def test_restored_context_delivers_only_first_or_changed_brief(
+        self, vault_dir, monkeypatch, capsys, source, agent_cli
+    ):
+        monkeypatch.setattr(hooks_mod.tempfile, "gettempdir", lambda: str(vault_dir.parent))
+        conventions = vault_dir / "_shared/CONVENTIONS.md"
+
+        def note(message):
+            conventions.write_text(f"---\nmaturity: verified\n---\n\n{message}\n")
+            return f"## Vault conventions\n\n{message}\n"
+
+        def start(event, sid="sample", cli=agent_cli):
+            payload = json.dumps({"source": event, "session_id": sid})
+            monkeypatch.setattr(sys, "stdin", io.StringIO(payload))
+            assert main(["--vault", str(vault_dir), "--agent-cli", cli, "hook", "session-start"]) == 0
+            return capsys.readouterr().out
+
+        original = note("First brief.")
+        assert start(source) == original  # first hook invocation can be a resume
+        assert start(source) == ""
+        log = vault_dir / ".claudron/sessions/sample/ops.jsonl"
+        assert len([e for e in log.read_text().splitlines() if json.loads(e)["kind"] == "recall.served"]) == 1
+
+        updated = note("Changed brief.")
+        assert start(source) == updated
+        assert start(source) == ""
+        note("First brief.")
+        assert start(source) == original  # reverted since the last emission
+        conventions.unlink()
+        assert start(source) == ""
+        note("First brief.")
+        assert start(source) == original  # returned after an empty recall
+        assert start("clear") == start("startup") == original
+        assert start("compact").startswith(original)
+        assert start(source) == ""
+        assert start(source, sid="another-thread") == original
+        other_cli = "codex" if agent_cli == "claude" else "claude"
+        assert start(source, cli=other_cli) == original
+        assert start(source, sid="../invalid") == start(source, sid=None) == original
+
+    def test_overlapping_resumes_deliver_once(self, vault_dir, tmp_path, monkeypatch):
+        pytest.importorskip("fcntl")
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Barrier
+        from time import sleep
+
+        from claudron.vault import detect
+
+        vault = detect(vault_dir)
+        rendered = Barrier(2)
+        emitted = []
+
+        def render(_):
+            rendered.wait(timeout=3)
+            return "Fixture brief."
+
+        def slow_stdout(brief, *, flush):
+            emitted.append(brief)
+            sleep(0.1)  # keep delivery in flight while the other resume compares
+
+        monkeypatch.setattr(hooks_mod, "render_brief", render)
+        monkeypatch.setattr(hooks_mod, "print", slow_stdout, raising=False)
+        monkeypatch.setattr(hooks_mod.tempfile, "gettempdir", lambda: str(tmp_path))
+        payload = {"source": "resume", "session_id": "sample"}
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            calls = [pool.submit(hooks_mod.hook_session_start, vault, payload) for _ in range(2)]
+            assert [call.result(timeout=5) for call in calls] == [0, 0]
+        assert emitted == ["Fixture brief."]
+        log = vault_dir / ".claudron/sessions/sample/ops.jsonl"
+        assert [json.loads(line)["kind"] for line in log.read_text().splitlines()] == ["recall.served"]
+
+    def test_contended_receipt_still_delivers(self, vault_dir, tmp_path, monkeypatch, capsys):
+        fcntl = pytest.importorskip("fcntl")
+        from concurrent.futures import ThreadPoolExecutor
+
+        from claudron.vault import detect
+
+        vault = detect(vault_dir)
+        monkeypatch.setattr(hooks_mod.tempfile, "gettempdir", lambda: str(tmp_path))
+        monkeypatch.setattr(hooks_mod, "render_brief", lambda _: "Fixture brief.")
+        payload = {"source": "resume", "session_id": "sample"}
+        assert hooks_mod.hook_session_start(vault, payload) == 0
+        assert capsys.readouterr().out == "Fixture brief.\n"
+        receipt, = tmp_path.glob("claudron-briefs*/*")
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            with receipt.open("r+b") as holder:
+                fcntl.flock(holder.fileno(), fcntl.LOCK_EX)
+                assert pool.submit(hooks_mod.hook_session_start, vault, payload).result(timeout=2) == 0
+        assert capsys.readouterr().out == "Fixture brief.\n"
+
+    def test_unusable_receipt_permits_delivery(self, vault_dir, tmp_path, monkeypatch, capsys):
+        from claudron.vault import detect
+
+        vault = detect(vault_dir)
+        monkeypatch.setattr(hooks_mod, "render_brief", lambda _: "Fixture brief.")
+        monkeypatch.setattr(hooks_mod.tempfile, "gettempdir", lambda: str(tmp_path))
+        restored = {"source": "resume", "session_id": "sample"}
+        assert hooks_mod.hook_session_start(vault, restored) == 0
+        assert capsys.readouterr().out == "Fixture brief.\n"
+        receipt, = tmp_path.glob("claudron-briefs*/*")
+        assert len(receipt.read_bytes()) == 64
+        receipt.write_bytes(b"damaged receipt")
+        assert hooks_mod.hook_session_start(vault, restored) == 0
+        assert capsys.readouterr().out == "Fixture brief.\n"
+        receipt.unlink()
+        receipt.mkdir()  # unusable for either reading or replacement
+        assert hooks_mod.hook_session_start(vault, restored) == 0
+        assert capsys.readouterr().out == "Fixture brief.\n"
+
+    def test_contended_start_serves_local_notes_with_a_cold_index(self, vault_dir, tmp_path):
+        pytest.importorskip("fcntl")
+        from claudron.locking import vault_write_lock
+        from claudron.vault import detect
+
+        _hgit(vault_dir, "init", "-q")
+        project = tmp_path / "sample-project"
+        project.mkdir()
+        (vault_dir / "_shared/knowledge/sample.md").write_text(
+            "---\ntitle: sample-project\nmaturity: verified\n---\n\nLocal finding.\n"
+        )
+        command = [sys.executable, "-m", "claudron.cli", "--vault", str(vault_dir), "hook", "session-start"]
+        with vault_write_lock(detect(vault_dir)):
+            run = subprocess.run(command, input='{"source":"startup"}', cwd=project, text=True,
+                                 capture_output=True, timeout=SESSION_START_PULL_TIMEOUT + 2)
+            assert run.returncode == 0 and not run.stderr
+            assert "Local finding." in run.stdout
+            assert not (vault_dir / ".claudron/index.json").exists()
+        assert "lock" in (vault_dir / ".claudron/hooks.log").read_text().lower()
+
+    def test_contended_prune_uses_live_index_rows(self, vault_dir, monkeypatch):
+        fcntl = pytest.importorskip("fcntl")
+        from claudron import knowledge
+        from claudron.locking import limit_lock_wait
+        from claudron.vault import detect
+
+        vault = detect(vault_dir)
+        note = vault.shared / "knowledge" / "removed.md"
+        note.write_text("# Temporary note")
+        knowledge.build_index(vault)
+        note.unlink()
+        index = vault.root / ".claudron/index.json"
+        before = index.read_bytes()
+
+        def unexpected_walk(*args):
+            pytest.fail("a fresh index with a missing note should not be rebuilt")
+
+        monkeypatch.setattr(knowledge, "_index_from_tree", unexpected_walk)
+        with (vault.root / ".claudron/write.lock").open("r+") as holder:
+            fcntl.flock(holder, fcntl.LOCK_EX)
+            with limit_lock_wait(0):
+                rows = knowledge.ensure_index(vault)["entries"]
+        assert rows and all(row["path"] != "_shared/knowledge/removed.md" for row in rows)
+        assert index.read_bytes() == before
+
     def test_emits_brief_on_stdout(self, vault_dir: Path, capsys, monkeypatch):
         (vault_dir / "_shared" / "CONVENTIONS.md").write_text(
             "---\nmaturity: verified\n---\n\n# Conventions\n\n- Supersede, never delete.\n"
