@@ -30,13 +30,15 @@ import socket
 import tempfile
 import subprocess
 import time
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 
 import yaml
 
-from .locking import vault_write_lock
+from .locking import VaultLockTimeout, limit_lock_wait, vault_write_lock
 from .schema import is_reviewed, parse_note
 from .vault import Vault, is_secret_name, may_commit, scan_quarantine, split_commit_refusals
 
@@ -124,6 +126,32 @@ class SyncTimeout(SyncError):
     """
 
 
+_sync_deadline: ContextVar[float | None] = ContextVar("sync_deadline", default=None)
+
+
+@contextmanager
+def limit_sync_time(seconds: float):
+    """Give the vault lock, Git commands and owner probes one hook deadline."""
+    with limit_lock_wait(seconds) as deadline:
+        previous = _sync_deadline.set(deadline)
+        try:
+            yield
+        except VaultLockTimeout as exc:
+            raise SyncTimeout(str(exc)) from exc
+        finally:
+            _sync_deadline.reset(previous)
+
+
+def _remaining(timeout: float | None = None) -> float | None:
+    deadline = _sync_deadline.get()
+    if deadline is None:
+        return timeout
+    left = deadline - time.monotonic()
+    if left <= 0:
+        raise SyncTimeout("sync deadline expired")
+    return left if timeout is None else min(left, timeout)
+
+
 # Fallback commit identity for the engine's OWN commits — sync's commit and
 # init's seed commit. On a host with no configured git identity (a fresh Pi, a
 # container, CI), git refuses to auto-guess one and the commit fails, silently
@@ -147,7 +175,7 @@ def git_config(key: str, root: Path | None = None, *,
     identity is added and no failure is mapped, so each caller keeps its own guard."""
     where = ["-C", str(root)] if root is not None else []
     return subprocess.run(["git", *where, "config", key], stdout=subprocess.PIPE,
-                          stderr=subprocess.DEVNULL, text=True, timeout=timeout)
+                          stderr=subprocess.DEVNULL, text=True, timeout=_remaining(timeout))
 
 
 def _has_git_identity(root: Path) -> bool:
@@ -157,6 +185,8 @@ def _has_git_identity(root: Path) -> bool:
     for key in ("user.name", "user.email"):
         try:
             got = git_config(key, root)
+        except subprocess.TimeoutExpired as exc:
+            raise SyncTimeout("git config timed out") from exc
         except (FileNotFoundError, PermissionError):
             return False
         if got.returncode != 0 or not got.stdout.strip():
@@ -220,7 +250,7 @@ def run_git(root: Path, *args: str, timeout: float | None = None,
     try:
         out = subprocess.run(
             ["git", "-C", str(root), *prefix, *_literal_paths(args)],
-            capture_output=True, timeout=timeout,
+            capture_output=True, timeout=_remaining(timeout),
         )
     except (FileNotFoundError, PermissionError) as exc:
         raise SyncError(f"git is unavailable: {exc}") from exc
@@ -508,7 +538,7 @@ def _lock_holder(lock: Path) -> bool | None:
     if shutil.which("lsof"):
         try:
             r = subprocess.run(["lsof", "-t", str(lock)],
-                               capture_output=True, text=True, timeout=10)
+                               capture_output=True, text=True, timeout=_remaining(10))
         except (OSError, subprocess.SubprocessError):
             return None
         if r.returncode == 0 and r.stdout.strip():
@@ -519,14 +549,14 @@ def _lock_holder(lock: Path) -> bool | None:
     if shutil.which("fuser"):
         try:
             ver = subprocess.run(["fuser", "--version"],
-                                 capture_output=True, text=True, timeout=10)
+                                 capture_output=True, text=True, timeout=_remaining(10))
         except (OSError, subprocess.SubprocessError):
             return None
         if "psmisc" not in (ver.stdout + ver.stderr).lower():
             return None                 # BSD fuser: exit 0 proves nothing
         try:
             r = subprocess.run(["fuser", str(lock)],
-                               capture_output=True, text=True, timeout=10)
+                               capture_output=True, text=True, timeout=_remaining(10))
         except (OSError, subprocess.SubprocessError):
             return None
         if r.returncode == 0:
@@ -808,6 +838,7 @@ def _carried_by_opt_in(vault: Vault, entries: list[tuple[str, str, str]],
             unlisted.append(f"{listed!r} ({said})")  # its notes stay on disk, left behind
             continue
         for x, y, rel in scoped:
+            _remaining()  # a directory of new notes can be read without another Git call
             if rel in seen:
                 continue  # under two listed directories
             seen.add(rel)

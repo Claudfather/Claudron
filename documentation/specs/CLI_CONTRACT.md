@@ -350,8 +350,8 @@ The claim is **structural** — nobody registers, nobody configures:
    `settings.json`). Detect it there and nowhere else; an engine-install probe
    is not the same question and gets the standalone cases wrong.
 
-**Compatibility window.** This release corrects the delivery mechanism without
-removing `hook pre-compact` or changing the Claude snippet. Released consumers
+**Compatibility window.** The delivery correction preserves the
+`hook pre-compact` entry. Released consumers
 that defer on that suffix continue to defer; consumers must not remove that
 check or add a second compact-start prompt. A future removal of the identity
 requires its own breaking-change window. Install the complete hook pack: a
@@ -380,7 +380,7 @@ gate against this block** (register rule R3).
   "hooks": {
     "SessionStart": [{"matcher": "", "hooks": [{"type": "command", "command": "<absolute-executable> --vault <absolute-vault-root> hook session-start"}]}],
     "PreCompact": [{"matcher": "", "hooks": [{"type": "command", "command": "<absolute-executable> --vault <absolute-vault-root> hook pre-compact"}]}],
-    "SessionEnd": [{"matcher": "", "hooks": [{"type": "command", "command": "<absolute-executable> --vault <absolute-vault-root> hook session-end"}]}]
+    "SessionEnd": [{"matcher": "", "hooks": [{"type": "command", "command": "<absolute-executable> --vault <absolute-vault-root> hook session-end", "timeout": 15}]}]
   }
 }
 ```
@@ -463,12 +463,18 @@ SessionEnd has the shorter budget in its own section):
 |---|---|---|---|
 | `session-start` | Fast-forward-only pull | `2.0s` | Pull abandoned; the brief renders from local state. |
 | `pre-compact` | none — noninjecting ownership claim | — | — |
-| `session-end` | Claude `sync --push` | `10.0s` | Push abandoned; local commits remain for a later successful push or scheduled/manual sync. |
+| `session-end` | Claude `sync --push`, shared deadline | `10.0s` | End the sync attempt. A later push can send pending local commits. |
 
-These per-Git-operation budgets are contract: a fleet composer sizes session
-startup against them. `sync` can run several sequential Git operations, so
-these are not a total wall-clock guarantee for the complete hook. Diagnostics from a degraded hook go to `.claudron/hooks.log` — never to
-stdout, and never to stderr where a host might surface them as a session error.
+The installed SessionEnd command requests a 15-second host budget so that
+process startup and a push can exceed the host's 1.5-second default. For
+plugin-provided hooks, configure the host's overall budget with
+`CLAUDE_CODE_SESSIONEND_HOOKS_TIMEOUT_MS` in milliseconds. [Host settings](https://code.claude.com/docs/en/hooks#sessionend)
+
+SessionStart bounds each Git subprocess. SessionEnd shares one monotonic
+deadline across its vault lock wait, Git subprocesses and lock-owner checks.
+Each subprocess gets the remaining time. Expiry leaves pending work for a
+later sync and records the reason in `.claudron/hooks.log`. The host budget
+also covers process startup, vault discovery and local diagnostics.
 
 ## Codex session-loop snippet
 
@@ -489,27 +495,22 @@ that declares that capability (R6), and carries parity against this fence (R3).
 
 The same roles, pull-before-recall ordering, fail-open behavior, structural
 claim and identity suffix in §Session-loop protocol apply. The start-pull
-budget stays the same; SessionEnd uses the shorter per-Git budget below. Codex receives the capture instruction on SessionStart(source=compact)
+budget stays the same. SessionEnd uses the shorter sync deadline below. Codex receives the capture instruction on SessionStart(source=compact)
 stdout; PreCompact is noninjecting. Explicit `--agent-cli codex` selects this
 adapter without inferring it from environment or consumer installation trees.
 The command keeps `hook <event>` at its end. Codex SessionEnd uses the supported
 three-second native hook timeout; its measured one-second default is too short.
 The [native configuration contract](https://learn.chatgpt.com/docs/hooks#config-shape)
-limits SessionEnd to three seconds, so this adapter selects a shorter Git
-subprocess timeout rather than assuming Claude's budget fits.
+limits SessionEnd to three seconds.
 
 <!-- doc-parity: CODEX_HOOK_TIMEOUTS -->
 | Event | Bounded operation | Budget | On expiry |
 |---|---|---|---|
-| `session-end` | Codex `sync --push`, per Git operation | `2.0s` | Fail open; local commits remain for a later successful push or scheduled/manual sync. |
+| `session-end` | Codex `sync --push`, shared deadline | `2.0s` | End the sync attempt. A later push can send pending local commits. |
 
-The native three-second cap covers the whole hook; the engine's two-second
-value bounds each Git operation, not the sum of all sequential operations.
-Native teardown can still end before the complete sync finishes. An engine
-error logs locally and exits 0 with empty stdout/stderr. A native kill can
-prevent that diagnostic from completing; this surface does not promise
-completion within the cap. Existing capture durability leaves local commits
-available. The next SessionStart pulls and recalls; it does **not** push them.
+The native three-second cap includes startup and teardown. When the sync
+deadline expires, the hook logs locally and exits 0 with empty stdout and
+stderr. Local commits remain available. The next SessionStart pulls and recalls.
 A later successful SessionEnd or an explicitly configured scheduled/manual
 `claudron sync` can push/reconcile them. There is no new retry queue or
 scheduled job in this adapter.

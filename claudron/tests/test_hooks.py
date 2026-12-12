@@ -123,6 +123,56 @@ class TestPreCompactHook:
 
 
 class TestSessionEndHook:
+    def test_git_steps_spend_one_session_end_budget(self, vault_dir, monkeypatch, capsys):
+        import time
+
+        _hgit(vault_dir, "init", "-q")
+        elapsed = 0.0
+        calls = []
+        real_run = subprocess.run
+
+        def timed_run(argv, **kwargs):
+            nonlocal elapsed
+            # Each synthetic Git call needs one second. Only its caller's
+            # timeout can stop it early.
+            timeout = kwargs.get("timeout")
+            calls.append(timeout)
+            if timeout is not None and timeout < 1:
+                elapsed += timeout
+                raise subprocess.TimeoutExpired(argv, timeout)
+            elapsed += 1
+            return real_run(argv, **kwargs)
+
+        monkeypatch.setattr(time, "monotonic", lambda: elapsed)
+        monkeypatch.setattr(subprocess, "run", timed_run)
+        monkeypatch.setattr(sys, "stdin", io.StringIO('{"session_id":"sample","reason":"other"}'))
+        assert main(["--vault", str(vault_dir), "--agent-cli", "codex", "hook", "session-end"]) == 0
+        assert elapsed == CODEX_SESSION_END_PUSH_TIMEOUT
+        assert calls == [2.0, 1.0]
+        captured = capsys.readouterr()
+        assert captured.out == captured.err == ""
+        assert "deadline" in (vault_dir / ".claudron/hooks.log").read_text()
+
+    def test_session_end_returns_while_another_writer_holds_lock(self, vault_dir):
+        pytest.importorskip("fcntl")
+        from claudron.locking import vault_write_lock
+        from claudron.vault import detect
+
+        _hgit(vault_dir, "init", "-q")
+        cmd = [sys.executable, "-m", "claudron.cli", "--vault", str(vault_dir),
+               "--agent-cli", "codex", "hook", "session-end"]
+        with vault_write_lock(detect(vault_dir)):
+            run = subprocess.run(cmd, text=True, input='{"reason":"other"}',
+                                 capture_output=True, timeout=3)
+            assert run.returncode == 0 and run.stdout == run.stderr == ""
+        assert "lock" in (vault_dir / ".claudron/hooks.log").read_text().lower()
+
+    def test_installed_session_end_allows_its_push_budget(self, vault_dir, capsys):
+        assert main(["--vault", str(vault_dir), "hooks", "install"]) == 0
+        settings = json.loads(capsys.readouterr().out)
+        entry = settings["hooks"]["SessionEnd"][0]["hooks"][0]
+        assert entry.get("timeout", 1.5) > SESSION_END_PUSH_TIMEOUT
+
     def test_pushes_fail_open(self, vault_dir: Path, capsys, monkeypatch):
         """Non-git vault: push fails, hook still exits 0 (fail open)."""
         monkeypatch.setattr("sys.stdin", io.StringIO("{}"))
