@@ -92,6 +92,56 @@ class TestSessionStartHook:
         assert start(source, cli=other_cli) == original
         assert start(source, sid="../invalid") == start(source, sid=None) == original
 
+    def test_overlapping_resumes_deliver_once(self, vault_dir, tmp_path, monkeypatch):
+        pytest.importorskip("fcntl")
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Barrier
+        from time import sleep
+
+        from claudron.vault import detect
+
+        vault = detect(vault_dir)
+        rendered = Barrier(2)
+        emitted = []
+
+        def render(_):
+            rendered.wait(timeout=3)
+            return "Fixture brief."
+
+        def slow_stdout(brief, *, flush):
+            emitted.append(brief)
+            sleep(0.1)  # keep delivery in flight while the other resume compares
+
+        monkeypatch.setattr(hooks_mod, "render_brief", render)
+        monkeypatch.setattr(hooks_mod, "print", slow_stdout, raising=False)
+        monkeypatch.setattr(hooks_mod.tempfile, "gettempdir", lambda: str(tmp_path))
+        payload = {"source": "resume", "session_id": "sample"}
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            calls = [pool.submit(hooks_mod.hook_session_start, vault, payload) for _ in range(2)]
+            assert [call.result(timeout=5) for call in calls] == [0, 0]
+        assert emitted == ["Fixture brief."]
+        log = vault_dir / ".claudron/sessions/sample/ops.jsonl"
+        assert [json.loads(line)["kind"] for line in log.read_text().splitlines()] == ["recall.served"]
+
+    def test_contended_receipt_still_delivers(self, vault_dir, tmp_path, monkeypatch, capsys):
+        fcntl = pytest.importorskip("fcntl")
+        from concurrent.futures import ThreadPoolExecutor
+
+        from claudron.vault import detect
+
+        vault = detect(vault_dir)
+        monkeypatch.setattr(hooks_mod.tempfile, "gettempdir", lambda: str(tmp_path))
+        monkeypatch.setattr(hooks_mod, "render_brief", lambda _: "Fixture brief.")
+        payload = {"source": "resume", "session_id": "sample"}
+        assert hooks_mod.hook_session_start(vault, payload) == 0
+        assert capsys.readouterr().out == "Fixture brief.\n"
+        receipt, = tmp_path.glob("claudron-briefs*/*")
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            with receipt.open("r+b") as holder:
+                fcntl.flock(holder.fileno(), fcntl.LOCK_EX)
+                assert pool.submit(hooks_mod.hook_session_start, vault, payload).result(timeout=2) == 0
+        assert capsys.readouterr().out == "Fixture brief.\n"
+
     def test_unusable_receipt_permits_delivery(self, vault_dir, tmp_path, monkeypatch, capsys):
         from claudron.vault import detect
 

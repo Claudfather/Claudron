@@ -31,13 +31,15 @@ import shlex
 import stat
 import sys
 import tempfile
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
+from typing import BinaryIO
 
 from . import ops
-from .locking import VaultLockTimeout, atomic_write_text, limit_lock_wait
+from .locking import VaultLockTimeout, acquire_file_lock, limit_lock_wait
 from .session import derive_project, recall, render_brief
 from .sync import SyncError, escape_controls, left_behind_line, pull_ff_only, sync
 from .vault import Vault, detect
@@ -102,7 +104,7 @@ def session_start_brief(vault: Vault, session_id: str | None = None,
     try:
         # FAST-FORWARD ONLY, never `sync(pull=True)` (#156). That call commits
         # whatever is on disk and then rebases in the live tree, on THIS budget
-        # -- and SessionStart pulls on startup, clear and compaction, so
+        # -- and SessionStart pulls on every source, including resume and fork, so
         # a long-running bot rewrote its own vault at an unpredictable moment
         # mid-session. A 2 s budget has exactly two outcomes against a rebase:
         # nothing to do, or killed part-way with HEAD detached. `fetch` writes
@@ -161,7 +163,7 @@ def _session_key(vault: Vault, sid: str | None, agent_cli: str) -> str | None:
     return hashlib.sha256(fields).hexdigest()
 
 
-def _brief_receipt(key: str) -> Path | None:
+def _brief_receipt_path(key: str) -> Path | None:
     """A per-user temporary directory keeps other local users out of receipt state."""
     uid = os.getuid() if hasattr(os, "getuid") else None
     directory = Path(tempfile.gettempdir()) / (f"claudron-briefs-{uid}" if uid is not None else "claudron-briefs")
@@ -172,26 +174,46 @@ def _brief_receipt(key: str) -> Path | None:
     return directory / key
 
 
+@contextmanager
+def _locked_brief_receipt(key: str | None) -> Iterator[BinaryIO | None]:
+    """Lock this session's digest across comparison, stdout flush and update."""
+    with ExitStack() as files:
+        receipt = None
+        if key is not None:
+            try:
+                path = _brief_receipt_path(key)
+                if path is not None and not path.is_symlink():
+                    flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0)
+                    fd = os.open(path, flags, 0o600)
+                    stream = files.enter_context(os.fdopen(fd, "r+b", buffering=0))
+                    if stat.S_ISREG(os.fstat(fd).st_mode):
+                        with limit_lock_wait(0.25):
+                            acquire_file_lock(fd)
+                        receipt = stream
+            except OSError:
+                pass
+        yield receipt
+
+
 def _emit_brief(brief: str, key: str | None, restored: bool) -> bool:
-    """Flush the brief before remembering its digest. Missing or invalid state permits delivery."""
-    receipt = None
-    digest = hashlib.sha256(brief.encode()).hexdigest()
-    if key is not None:
-        try:
-            receipt = _brief_receipt(key)
-            if restored and receipt is not None and stat.S_ISREG(receipt.lstat().st_mode):
-                with receipt.open("rb") as stream:
-                    if stream.read(len(digest) + 1) == digest.encode("ascii"):
-                        return False
-        except OSError:
-            pass
-    if brief:
-        print(brief, flush=True)
-    if receipt is not None:
-        try:
-            atomic_write_text(receipt, digest)
-        except OSError:
-            pass
+    """Flush before remembering the digest. Unusable state permits delivery."""
+    digest = hashlib.sha256(brief.encode()).hexdigest().encode("ascii")
+    with _locked_brief_receipt(key) as receipt:
+        if restored and receipt is not None:
+            try:
+                if receipt.read(len(digest) + 1) == digest:
+                    return False
+            except OSError:
+                pass
+        if brief:
+            print(brief, flush=True)
+        if receipt is not None:
+            try:
+                receipt.seek(0)
+                receipt.write(digest)
+                receipt.truncate()
+            except OSError:
+                pass
     return True
 
 

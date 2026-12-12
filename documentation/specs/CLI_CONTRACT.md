@@ -286,8 +286,11 @@ contended: `R-capture-prompt`.
   An exact match emits nothing. A first, changed or reverted brief reaches
   stdout. An empty recall also updates the comparison. Startup, clear, compact
   and unknown sources always request a fresh brief.
-- This comparison uses a digest in local temporary state. Missing state or
-  an invalid session ID permits delivery. A fork with a new ID gets its own
+- This comparison uses a digest in local temporary state. On systems with
+  file locking, concurrent hooks for the same session serialize comparison
+  and delivery after rendering. The receipt lock has a short wait bounded by
+  the remaining lock-wait budget. Missing state, an unavailable lock or an
+  invalid session ID permits delivery. A fork with a new ID gets its own
   first brief, even if it inherited the parent's. A host that discarded an
   emitted brief can receive an empty unchanged resume. The hook cannot observe
   the host's active context.
@@ -873,7 +876,9 @@ vendor source; support for unobserved events is not promised by this snippet.
   `write.routed` (dedup) for what it asked for that didn't land, and
   `run.reverted`. A session's hooks log `recall.served` (the `trusted`,
   `drafts` and `unverified` paths the brief showed, after its budget) and
-  `sync.push` (`ok`, `detail`). Logging is best-effort and never fails the
+  `sync.push` (`ok`, `detail`). Empty recalls record empty path lists.
+  Suppressing a duplicate skips the corresponding `recall.served` event.
+  Logging is best-effort and never fails the
   write it logs; an id that isn't a safe directory name isn't logged, and
   nothing is logged in a git vault whose `.gitignore` lacks `.claudron/` (sync
   would otherwise commit the logs; `doctor --fix` adds the rule). Each of
