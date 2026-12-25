@@ -46,7 +46,7 @@ The "drift" was a category error. A vault commingles three things:
 The 320 errors were Claudron validating (2) and (3) as if they were (1). The fix
 is not schema convergence — it is *recognizing the classes*.
 
-→ **Ratified (build pending):** a reserved **`_unindexed/`** tier for class (3) —
+→ **Ratified (built):** a reserved **`_unindexed/`** tier for class (3) —
 a top-level dir the walker skips wholesale (validate/index/search); git still
 tracks it. Harvesting is a separate, deliberate op that reads the raw tree.
 
@@ -181,7 +181,7 @@ tracked as tasks/PRs (a ratified decision holds the model, not the work status):
 - **In SSOT now:** the 6 types; non-note files (`SCHEMA.md`); the
   `projects/<repo>/` boundary + `projects/CLAUDE.md` scaffold
   (`VAULT-STRUCTURE.md`, PR #72).
-- **Follow-up builds (Claudron tasks/PRs):** the `_unindexed/` tier; the
+- **Follow-up builds (Claudron tasks/PRs):** the `_unindexed/` tier (built); the
   `_shared/` folder refactor (finer sub-domains); tiered promotion + distillation
   (extending `claudron promote`).
 - **Owned by the boundary program (not this doc):** clauDNA routing enforcement

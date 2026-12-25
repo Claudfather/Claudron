@@ -60,6 +60,7 @@ If you are a human opening a vault for the first time:
       fleet.yaml               #     fleet marker and config
       shared/                  #     fleet notes
   _packs/<name>/               # reserved for packs (E6)
+  _unindexed/                  # imported material: Git keeps it; not indexed, searched or linted
   .claudron-vault              # the vault identity file, committed
   .claudron/                   # Claudron's derived index — gitignored, disposable, never hand-edited
   .gitignore                   # vault-root ignores (see below; claudron init writes this)
@@ -167,14 +168,46 @@ config (`fleet.yaml`, `library/`, `voices/`, `runtime/`) is this document's.
 
 ## Reserved names
 
-The top-level names **`_shared`, `shared`, `projects`, `_packs`, and `_personal`** are
+The top-level names **`_shared`, `shared`, `projects`, `_packs`, `_personal`, and `_unindexed`** are
 vault-internal: a fleet may not take any of them (a fleet named `projects` would
 collide with the personal tier; `_packs` is the E6 pack container, reserved
-ahead of packs landing; `_personal` holds the operator's person notes). These are the user-facing subset of `SKIP_DIRS`
+ahead of packs landing; `_personal` holds the operator's person notes;
+`_unindexed` holds imported material, below). These are the user-facing subset of `SKIP_DIRS`
 (`claudron/vault.py`) — the names a human could collide with; `SKIP_DIRS` also
 reserves infrastructure names (`.git` and friends). Read `SKIP_DIRS` for the full
 set: it is the single source, and enforcement (P2) derives the reserved subset
 from it — never a hand-copied second list.
+
+## Imported material — `_unindexed/`
+
+`_unindexed/`, at the top of the vault, is for material you want to keep but not
+use as knowledge: old notes of other tools, exports, archives. A note that search
+or a brief should answer from belongs in a tier instead.
+
+- Claudron does not index, search or brief from the folder (`recall --at`
+  included), and `capture` does not compare a new note with what is in it. A
+  whole-vault `validate` and `doctor`'s note checks skip it.
+- Only the top-level folder is reserved: one of that name inside a tier, such as
+  `_shared/knowledge/_unindexed/`, is an ordinary folder. On a file system that
+  ignores case, `_Unindexed/` is the same folder.
+- A `[[link]]` from a note to one in the folder reads as broken.
+- `claudron validate PATH` still checks a file or folder inside it when you point
+  it there.
+- Files copied in by hand stay untracked until you commit them with git: `sync`
+  leaves them behind and says so. If you only stage them, `sync` commits the
+  notes (`*.md`) and vault files among them and unstages the rest.
+- A `paths:` entry for the folder in `_shared/SYNC.yaml` makes `sync` commit its
+  new, changed and deleted notes (`*.md`) only, with the opt-in's exceptions
+  above (a reviewed note among them).
+- The vault's ignore rules apply here too, so git does not take a file they
+  match (`*.bak`, `.env` and the credential names among them).
+- `doctor` still reports git state for it: uncommitted files make the git health
+  `dirty`, and tracked files that the ignore rules match are named.
+- A file in the folder with unresolved merge markers is not named by `status` or
+  by the conflict scan after a pull: `git status` shows it while the merge is
+  unresolved, `doctor`'s git check reports the repository's state without naming
+  the file, and a `sync` whose own integration conflicts on it still names it.
+  Markers that were committed are named only by `claudron validate PATH`.
 
 ## Content contract — the knowledge tiers
 

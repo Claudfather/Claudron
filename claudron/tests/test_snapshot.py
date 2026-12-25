@@ -164,6 +164,35 @@ def test_snapshot_enforces_bounds(repo, monkeypatch, setting, value, error):
     assert exc.value.exit_code == 3
 
 
+def test_snapshot_leaves_the_unindexed_folder_out_of_its_path_checks(repo, monkeypatch):
+    put(repo, PROJECT_NOTE, note("Reviewed"))
+    commit(repo)
+    kept = len(git(repo, "ls-tree", "-rt", "--name-only", "HEAD").splitlines())
+    oid = git(repo, "hash-object", "-w", "--stdin", stdin=note("Imported").encode()).encode()
+    # Written to the index directly, so a disk that ignores case can hold both names.
+    for name in (b"_unindexed/Old.md", b"_unindexed/old.md"):
+        git(repo, "update-index", "-z", "--index-info",
+            stdin=b"100644 " + oid + b"\t" + name + b"\0")
+    git(repo, "commit", "--quiet", "-m", "import old notes")
+    monkeypatch.setattr(snapshot, "_MAX_PATHS", kept)
+    sources = receipt(repo)["snapshot"]["sources"]
+    assert [row["path"] for row in sources] == [PROJECT_NOTE]
+
+
+def test_snapshot_leaves_out_another_casing_on_a_disk_that_ignores_case(repo, monkeypatch):
+    put(repo, PROJECT_NOTE, note("Reviewed"))
+    commit(repo)
+    kept = len(git(repo, "ls-tree", "-rt", "--name-only", "HEAD").splitlines())
+    put(repo, "_Unindexed/old.md", note("Imported"))
+    commit(repo)
+    alias = repo / "_unindexed"
+    if not alias.exists():
+        alias.symlink_to(repo / "_Unindexed")  # stands in for a disk that ignores case
+    monkeypatch.setattr(snapshot, "_MAX_PATHS", kept)
+    sources = receipt(repo)["snapshot"]["sources"]
+    assert [row["path"] for row in sources] == [PROJECT_NOTE]
+
+
 def test_invalid_utf8_and_missing_git_objects_fail_safely(repo):
     put(repo, PROJECT_NOTE, b"private synthetic content \xff")
     commit(repo)

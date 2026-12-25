@@ -27,6 +27,7 @@ from .vault import (
     SYSTEM_MARKER,
     _SKIP_NAMES,
     detect,
+    is_unindexed,
     note_tiers,
 )
 
@@ -175,11 +176,16 @@ def _tree(git: _Git, commit: str) -> dict[bytes, _Entry]:
     modes = {b"040000": b"tree", b"100644": b"blob", b"100755": b"blob",
              b"120000": b"blob", b"160000": b"commit"}
     tree: dict[bytes, _Entry] = {}
+    count = 0
     with closing(git.records(commit)) as stream:
-        for count, record in enumerate(stream, 1):
+        for record in stream:
+            header, separator, name = record.partition(b"\t")
+            # The top-level unindexed folder is left out before it is counted or name-checked.
+            if is_unindexed(git.root, os.fsdecode(name.split(b"/", 1)[0])):
+                continue
+            count += 1
             if count > _MAX_PATHS:
                 raise SnapshotError(f"snapshot exceeds {_MAX_PATHS:,} Git tree paths")
-            header, separator, name = record.partition(b"\t")
             fields = header.split(b" ")
             if not separator or len(fields) != 3 or len(record) > _MAX_TREE_RECORD:
                 raise SnapshotError("invalid snapshot Git tree entry")

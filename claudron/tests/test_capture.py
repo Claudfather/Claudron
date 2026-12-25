@@ -400,6 +400,27 @@ class TestContentAwareDedup:
         assert second.action in ("suggest_update", "suggest_supersede")
 
 
+class TestCaptureBesideUnindexed:
+    def test_a_twin_in_the_unindexed_folder_is_not_a_duplicate(self, vault_dir: Path):
+        """Imported material under ``_unindexed/`` is no dedup candidate: the same
+        title and body are written as a new note."""
+        from claudron.engine import capture
+        from claudron.vault import detect
+
+        body = "Exponential backoff everywhere."
+        folder = vault_dir / "_unindexed"
+        folder.mkdir()
+        (folder / "retry-strategy.md").write_text(
+            "---\ntitle: Retry Strategy\ntype: knowledge\nstatus: current\nowner: c\n"
+            f"created: 2026-01-01\nupdated: 2026-01-01\n---\n\n{body}\n"
+        )
+        result = capture(
+            detect(vault_dir), note_type="knowledge", title="Retry Strategy", body=body,
+            owner="tester",
+        )
+        assert result.action == "created"
+
+
 class TestCaptureStdinTags:
     """`tags` takes one grammar on both spellings (CLI_CONTRACT.md): the
     --stdin key normalizes exactly like the --tags flag — a comma string

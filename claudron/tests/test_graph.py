@@ -248,6 +248,16 @@ class TestRelatedAndLinks:
         env = json.loads(capsys.readouterr().out)
         assert any(b["target"] == "Missing Thing" for b in env["data"]["broken"])
 
+    def test_a_link_into_the_unindexed_folder_is_broken(self, tmp_path: Path):
+        v = tmp_path / "v"
+        _note(v, "_shared/knowledge", "a.md", "Note A")
+        a = v / "_shared" / "knowledge" / "a.md"
+        a.write_text(a.read_text() + "see [[Old Import]]\n")
+        _note(v, "_unindexed", "old-import.md", "Old Import")
+        vault = detect(v)
+        assert {"src": "_shared/knowledge/a.md", "target": "Old Import"} in link_report(vault)["broken"]
+        assert related(vault, "_shared/knowledge/a.md", hops=1) == []
+
     def test_resolve_note_ref_by_title_and_path(self, tmp_path: Path):
         """The engine ref-resolver (public, shared by CLI + future MCP): a title
         or an already vault-relative path both resolve; a miss is None."""
