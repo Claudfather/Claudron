@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from datetime import date, timedelta
 from pathlib import Path
 from textwrap import dedent
@@ -487,6 +488,25 @@ class TestSchemaVersion:
         index_path.write_text(json.dumps(data))
         loaded = load_index(vault)
         assert loaded is None
+
+    def test_an_index_that_holds_the_unindexed_folder_is_not_served(self, vault_dir: Path):
+        """Version 7 indexed ``_unindexed/`` as ``other:``. Such an index, newer
+        than every note, must be rebuilt rather than served."""
+        folder = vault_dir / "_unindexed"
+        folder.mkdir()
+        note = folder / "old.md"
+        note.write_text(_NOTE.format(title="Quokka Import"))
+        entry = index_entry(
+            {"title": "Quokka Import", "type": "knowledge", "status": "current"},
+            "", note, "other:_unindexed", vault_dir,
+        )
+        index_path = vault_dir / ".claudron" / "index.json"
+        index_path.parent.mkdir()
+        index_path.write_text(json.dumps({"schema_version": 7, "entries": [entry]}))
+        newer = note.stat().st_mtime + 100
+        os.utime(index_path, (newer, newer))
+        clear_stale_cache()
+        assert lookup("Quokka Import", detect(vault_dir)) == []
 
 
 class TestWordBoundary:

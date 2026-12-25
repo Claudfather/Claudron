@@ -7,6 +7,10 @@ from textwrap import dedent
 
 import pytest
 
+from claudron.cli import main
+from claudron.knowledge import build_index, lookup
+from claudron.session import recall
+from claudron.structure import check_structure
 from claudron.vault import (
     IDENTITY_FILE,
     VaultError,
@@ -17,6 +21,7 @@ from claudron.vault import (
     note_tiers,
     scan_quarantine,
     status,
+    vault_markdown_files,
 )
 
 
@@ -630,3 +635,74 @@ class TestQuarantineScanScope:
         root = self._vault(tmp_path)
         (root / "stray.md").write_text(self.CONFLICT)
         assert scan_quarantine(detect(root)) == ["stray.md"]
+
+
+class TestUnindexed:
+    """The top-level ``_unindexed/`` folder holds imported material, which the
+    engine does not index, search or lint."""
+
+    BAD = "---\ntitle: [unclosed\n---\n\n# Bad\n"
+    CONFLICT = TestQuarantineScanScope.CONFLICT
+
+    @staticmethod
+    def _note(title: str) -> str:
+        return (
+            f"---\ntitle: {title}\ntype: knowledge\nstatus: current\nowner: c\n"
+            f"created: 2026-01-01\nupdated: 2026-01-01\n---\n\n# {title}\n\nimported body\n"
+        )
+
+    def test_the_folder_is_left_alone(self, vault_dir: Path, capsys):
+        folder = vault_dir / "_unindexed" / "old-notes"
+        folder.mkdir(parents=True)
+        (folder / "bad.md").write_text(self.BAD)
+        (folder / "conflicted.md").write_text(self.CONFLICT)
+        (folder / "good.md").write_text(self._note("Quokka Import"))
+        vault = detect(vault_dir)
+
+        indexed = [e["path"] for e in build_index(vault)["entries"]]
+        assert not [p for p in indexed if p.startswith("_unindexed/")]
+        assert lookup("Quokka Import", vault) == []
+        data = recall(vault, query="Quokka Import")
+        assert data["notes"] == [] and data["unverified"] == []
+        assert not [p for p in vault_markdown_files(vault) if "_unindexed" in p.parts]
+        assert scan_quarantine(vault) == []
+        assert check_structure(vault) == []
+        assert main(["--vault", str(vault_dir), "validate"]) == 0
+
+        # The same markers outside the folder are still named.
+        (vault_dir / "_shared" / "knowledge" / "merge-left.md").write_text(self.CONFLICT)
+        assert scan_quarantine(vault) == ["_shared/knowledge/merge-left.md"]
+        assert status(vault)["quarantined"] == ["_shared/knowledge/merge-left.md"]
+
+    def test_scan_of_changed_paths_leaves_the_folder_out(self, vault_dir: Path):
+        paths = ["_unindexed/pulled.md", "_shared/knowledge/pulled.md"]
+        for rel in paths:
+            (vault_dir / rel).parent.mkdir(exist_ok=True)
+            (vault_dir / rel).write_text(self.CONFLICT)
+        assert scan_quarantine(detect(vault_dir), paths=paths) == ["_shared/knowledge/pulled.md"]
+
+    def test_the_name_deeper_down_is_an_ordinary_folder(self, vault_dir: Path):
+        deep = vault_dir / "_shared" / "knowledge" / "_unindexed"
+        deep.mkdir()
+        (deep / "kept.md").write_text(self._note("Deep Kept"))
+        indexed = [e["path"] for e in build_index(detect(vault_dir))["entries"]]
+        assert "_shared/knowledge/_unindexed/kept.md" in indexed
+
+    def test_another_casing_on_a_disk_that_ignores_case(self, vault_dir: Path):
+        folder = vault_dir / "_Unindexed"
+        folder.mkdir()
+        (folder / "old.md").write_text(self._note("Cased Import"))
+        alias = vault_dir / "_unindexed"
+        if not alias.exists():
+            alias.symlink_to(folder)  # stands in for a disk that ignores case
+        titles = [e["title"] for e in build_index(detect(vault_dir))["entries"]]
+        assert "Cased Import" not in titles
+
+    def test_validate_pointed_inside_still_reports(self, vault_dir: Path, capsys):
+        folder = vault_dir / "_unindexed"
+        folder.mkdir()
+        bad = folder / "bad.md"
+        bad.write_text(self.BAD)
+        for target in (bad, folder):
+            assert main(["--vault", str(vault_dir), "validate", str(target)]) == 1
+            assert "bad.md" in capsys.readouterr().out

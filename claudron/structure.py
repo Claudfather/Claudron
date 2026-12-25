@@ -32,7 +32,7 @@ from .vault import (
 # *subset* left after excluding them — derived from SKIP_DIRS, never re-listed
 # (a second hardcoded list would drift the moment SKIP_DIRS gains a member).
 _INFRA_SKIP = frozenset({".git", ".github", ".claudron", "__pycache__"})
-USER_RESERVED = SKIP_DIRS - _INFRA_SKIP  # {_shared, shared, projects, _packs}
+USER_RESERVED = SKIP_DIRS - _INFRA_SKIP  # {_shared, shared, projects, _packs, _personal, _unindexed}
 
 # Codes that are an error regardless of tier (S2 — a reserved-name collision is
 # always malformed). Every other structure code is a warning by default and an

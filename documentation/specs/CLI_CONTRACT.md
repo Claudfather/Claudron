@@ -1041,7 +1041,8 @@ and UTF-8 content in the selected files. For a portable render the snapshot
 rejects case or Unicode-normalization path collisions, noncanonical spellings
 of reserved roots and knowledge tier directories, YAML aliases, YAML
 collection nesting beyond 32, and invalid Unicode or shapes in metadata.
-Each snapshot admits at most 20,000
+A top-level `_unindexed/` folder is left
+out before the path count and the name checks. Each snapshot admits at most 20,000
 tree paths, 2 MiB per selected file, and 32 MiB of selected content, within
 the command's 30-second Git deadline. Usage errors and unknown revisions
 exit **2**. Unavailable repositories or objects, unsupported formats, and

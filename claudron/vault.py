@@ -42,9 +42,13 @@ def _write_if_absent(path: Path, content: str) -> None:
 #: `person/me.md` is the always-injected "about me" note. Reserved: never a fleet or the other: hatch.
 PERSONAL_HUB = "_personal"
 
+#: Imported material (other tools' old notes, archives). Git keeps it; the engine does not index,
+#: search or lint it. Reserved at the top of the vault.
+UNINDEXED_DIR = "_unindexed"
+
 SKIP_DIRS = frozenset(
-    {"_shared", "shared", "projects", "_packs", PERSONAL_HUB, ".git", ".github", ".claudron",
-     "__pycache__"}
+    {"_shared", "shared", "projects", "_packs", PERSONAL_HUB, UNINDEXED_DIR, ".git", ".github",
+     ".claudron", "__pycache__"}
 )
 
 SHARED_MARKERS = ("_shared", "shared")
@@ -130,7 +134,7 @@ def scaffold_shared_tree(base: Path, *, exist_ok: bool = False) -> None:
 # uses STALENESS_DONE (imported above); lookup exclusion uses the distinct
 # LOOKUP_EXCLUDED — ratified is done-not-hidden, so the sets differ.
 
-SCHEMA_VERSION = 7  # bump when index.json entry shape changes (mismatch forces rebuild)
+SCHEMA_VERSION = 8  # bump when index.json entry shape OR what is indexed changes (mismatch forces rebuild)
 
 # CONVENTIONS.md is the always-loaded layer (injected, not retrieved) —
 # never indexed/searched as a note; validate budget-checks it separately
@@ -320,11 +324,26 @@ def _dir_named(parent: Path, name: str) -> bool:
         return False
 
 
+def is_unindexed(parent: Path, name: str) -> bool:
+    """True if ``parent/name`` is the :data:`UNINDEXED_DIR` folder: by that exact name, or by
+    another casing of it on a file system that ignores case (``samefile``)."""
+    if name == UNINDEXED_DIR:
+        return True
+    if name.casefold() != UNINDEXED_DIR:
+        return False
+    try:
+        return (parent / UNINDEXED_DIR).samefile(parent / name)
+    except OSError:
+        return False
+
+
 def _child_dirs(parent: Path, *, skip: frozenset[str] = SKIP_DIRS) -> Iterator[Path]:
     """Yield *parent*'s eligible child dirs — sorted, skipping *skip* (default
     ``SKIP_DIRS``) and dotfiles. The single definition of a "scannable" vault
     directory; pass ``skip=frozenset()`` to include reserved names."""
     for d in sorted(parent.iterdir()):
+        if UNINDEXED_DIR in skip and is_unindexed(parent, d.name):
+            continue
         if d.is_dir() and d.name not in skip and not d.name.startswith("."):
             yield d
 
@@ -737,9 +756,12 @@ def scan_quarantine(vault: Vault, paths: list[str] | None = None) -> list[str]:
     None scans every note tier (status). Deliberately covers files the
     tier walker skips — a conflicted CONVENTIONS.md matters most, it is
     the always-injected layer.
+
+    Both forms leave out the top-level :data:`UNINDEXED_DIR` folder.
     """
     if paths is not None:
-        candidates = [vault.root / p for p in paths if p.endswith(".md")]
+        candidates = [vault.root / p for p in paths
+                      if p.endswith(".md") and not is_unindexed(vault.root, Path(p).parts[0])]
     else:
         candidates = vault_markdown_files(vault)
     hits: list[str] = []

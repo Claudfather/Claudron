@@ -269,6 +269,7 @@ within that shape.
     shared/                 # system knowledge
     <fleet>/shared/         # nested fleet knowledge
   _packs/<name>/            # reserved for packs (E6)
+  _unindexed/               # imported material: not indexed, searched or linted
   .claudron/                # derived index
 ```
 

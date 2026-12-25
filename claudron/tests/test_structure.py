@@ -157,6 +157,13 @@ class TestS2ReservedCollision:
         (vault_dir / "projects" / "fleet.yaml").write_text("fleet: {name: x}")
         assert main(["--vault", str(vault_dir), "validate"]) == 1
 
+    def test_the_unindexed_folder_is_reserved_like_the_others(self, vault_dir: Path):
+        (vault_dir / "_unindexed").mkdir()
+        (vault_dir / "_unindexed" / "fleet.yaml").write_text("fleet: {name: x}")
+        findings = check_structure(detect(vault_dir))
+        assert _codes(findings) == ["S2"]
+        assert findings[0].severity == "error"
+
 
 class TestS3UnknownDir:
     def test_unknown_top_level_dir_warns(self, vault_dir: Path):
@@ -232,7 +239,7 @@ class TestJsonEnvelope:
 class TestReservedSingleSource:
     def test_user_reserved_is_derived_subset(self):
         assert USER_RESERVED == SKIP_DIRS - _INFRA_SKIP
-        assert USER_RESERVED == {"_shared", "shared", "projects", "_packs", "_personal"}
+        assert USER_RESERVED == {"_shared", "shared", "projects", "_packs", "_personal", "_unindexed"}
         assert USER_RESERVED < SKIP_DIRS  # genuine subset
 
     def test_infra_names_never_user_facing(self):
