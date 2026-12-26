@@ -32,6 +32,7 @@ from .knowledge import (
     build_resolution_index,
     ensure_index,
     index_entry,
+    record_index_write,
     resolve_target,
     wikilink_targets,
     write_index,
@@ -447,9 +448,7 @@ def capture(
         target.parent.mkdir(parents=True, exist_ok=True)
         atomic_write_text(target, text)
 
-        # Maintain the index: append the entry, write index.json last so its
-        # mtime ≥ the note's — the next write loads instead of rebuilding.
-        index["entries"].append(entry)
+        record_index_write(index, entry, target, text)
         write_index(vault, index)
 
         # DURABLE ON RETURN (#157). Still inside `vault_write_lock`, which this
@@ -660,15 +659,15 @@ def edit_note(vault: Vault, note_path: Path, transform: Callable[[str, dict], st
         if errors:
             return _rejected(errors)
 
-        # Fresh index BEFORE the write (writing first would stale it and force
-        # a full rebuild — the pattern this module exists to avoid).
+        # Load before writing so we don't parse the change twice.
         index = ensure_index(vault)
         atomic_write_text(note_path, text)
-        for n, entry in enumerate(index.get("entries", [])):
+        for entry in index["entries"]:
             if entry.get("path") == rel:
-                index["entries"][n] = index_entry(fm, note_body, note_path, entry.get("tier", "shared"), vault.root)
+                updated = index_entry(fm, note_body, note_path, entry["tier"], vault.root)
+                record_index_write(index, updated, note_path, text)
                 break
-        write_index(vault, index)  # last, so its mtime ≥ the note's
+        write_index(vault, index)
 
         # Same rule as capture (#157): written first, committed second, inside
         # the lock already held. The verb keeps write classes countable in

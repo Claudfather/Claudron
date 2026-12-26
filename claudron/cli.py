@@ -52,6 +52,7 @@ from .knowledge import (
     ensure_index,
     link_report,
     load_index,
+    refresh_index,
     lookup,
     related,
     resolve_note_ref,
@@ -674,7 +675,7 @@ def cmd_index(args) -> int:
         count = len(idx.get("entries", []))
         msg = f"index up to date ({count} entries)"
     else:
-        idx, rebuilt = build_index(vault), True
+        idx, rebuilt = (build_index(vault) if args.full else refresh_index(vault)), True
         count = len(idx.get("entries", []))
         msg = f"indexed {count} docs"
 
