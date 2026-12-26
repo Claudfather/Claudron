@@ -110,3 +110,48 @@ def test_conflict_with_authored_text_stays_local(synced_pair, capsys, authored):
         assert str(NOTE) in result["quarantined"]
     assert _tree_fingerprint(b) == before
     assert not list(b.parent.glob(".claudron-integrate-*"))
+
+
+@pytest.mark.parametrize("operator", ["upstream", "local"])
+def test_bracketed_prose_requires_explicit_reconciliation(synced_pair, capsys, operator):
+    a, b = synced_pair
+    guide = NAV.with_name("guide.md")
+    (a / guide).write_text((a / NOTE).read_text().replace("Shared Note", "Guide [v2]"))
+    _git(a, "add", str(guide))
+    _seed(a, b)
+    authored = a if operator == "upstream" else b
+    prose = "Keep this operator note"
+    for root, title in [(a, "Alpha"), (b, "Bravo")]:
+        if root == authored:
+            (root / NAV).write_text(f"- [Guide](guide.md) — {prose}\n")
+        _capture(root, title)
+        _navigation(root)  # The second pass must not silently drop the operator's text.
+        _git(root, "commit", "-m", "navigation")
+    _git(a, "push")
+    tips = [_git(root, "rev-parse", "HEAD").stdout.strip() for root in (a, b)]
+    before = _tree_fingerprint(b)
+    for root in (a, b):
+        assert (root / NAV).read_text().count(prose) == int(root == authored)
+    result = _sync(b, capsys, 1)
+    assert result["quarantined"] == [str(NAV)] and not result["pushed"]
+    assert _tree_fingerprint(b) == before
+    assert not has_conflict_markers((b / NAV).read_text())
+    assert _git(b, "ls-remote", "origin", "refs/heads/main").stdout.split()[0] == tips[0]
+    assert not list(b.parent.glob(".claudron-integrate-*"))
+
+    # Explicit operator choice in this fixture only. Keep the prose-bearing
+    # version, then regenerate the list from both sets of notes.
+    side = "theirs" if authored == a else "ours"
+    _git(b, "merge", "--no-commit", "-X" + side, "origin/main")
+    _navigation(b)
+    _git(b, "add", str(NAV))  # Stage the explicit resolution during the manual merge.
+    _git(b, "commit", "-m", "retain operator description")
+    assert _sync(b, capsys, 0)["pushed"]
+    _sync(a, capsys, 0)
+    for root in (a, b):
+        for tip in tips:
+            _git(root, "merge-base", "--is-ancestor", tip, "HEAD")
+        text = (root / NAV).read_text()
+        assert text.count(prose) == 1 and f"[Guide [v2]](guide.md) — {prose}" in text
+        assert "[Alpha]" in text and "[Bravo]" in text
+        assert not _git(root, "status", "--porcelain").stdout
