@@ -1431,7 +1431,8 @@ def cmd_fleet_add(args) -> int:
     vault = _resolve_vault(args)
     name = args.name
 
-    if name in _RESERVED_FLEET_NAMES:
+    # Another casing is the reserved folder itself on a disk that ignores case.
+    if name.casefold() in _RESERVED_FLEET_NAMES:
         print(
             f"'{name}' is a reserved name and cannot be used as a fleet name",
             file=sys.stderr,

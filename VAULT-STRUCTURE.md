@@ -176,7 +176,8 @@ ahead of packs landing; `_personal` holds the operator's person notes;
 (`claudron/vault.py`) — the names a human could collide with; `SKIP_DIRS` also
 reserves infrastructure names (`.git` and friends). Read `SKIP_DIRS` for the full
 set: it is the single source, and enforcement (P2) derives the reserved subset
-from it — never a hand-copied second list.
+from it — never a hand-copied second list. `fleet add` refuses every reserved
+name in any casing.
 
 ## Imported material — `_unindexed/`
 
@@ -187,9 +188,11 @@ or a brief should answer from belongs in a tier instead.
 - Claudron does not index, search or brief from the folder (`recall --at`
   included), and `capture` does not compare a new note with what is in it. A
   whole-vault `validate` and `doctor`'s note checks skip it.
-- Only the top-level folder is reserved: one of that name inside a tier, such as
-  `_shared/knowledge/_unindexed/`, is an ordinary folder. On a file system that
-  ignores case, `_Unindexed/` is the same folder.
+- The name is reserved at the top of the vault, and for a fleet inside a system
+  folder, which would be left out. A folder of that name inside a tier, such as
+  `_shared/knowledge/_unindexed/`, is an ordinary folder.
+- On a file system that ignores case, `_Unindexed/` is the same folder. `recall
+  --at` leaves it out in that casing and every other, on every file system.
 - A `[[link]]` from a note to one in the folder reads as broken.
 - `claudron validate PATH` still checks a file or folder inside it when you point
   it there.

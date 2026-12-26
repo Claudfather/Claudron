@@ -385,15 +385,17 @@ class TestCaptureDedup:
         assert data["duplicate_of"] == "_personal/person/jane-doe.md"  # the caller is told either way
         assert self._frontmatter(data).get("related", []) == (["[[jane-doe]]"] if linked else [])
 
-    @pytest.mark.parametrize("given, written", [
-        (["[[auth-patterns]]"], ["[[auth-patterns]]", "[[retry-strategy]]"]),
-        (["[[Retry-Strategy|the old one]]"], ["[[Retry-Strategy|the old one]]"]),
+    @pytest.mark.parametrize("title, given, written", [
+        ("Retry Strategy", ["[[auth-patterns]]"], ["[[auth-patterns]]", "[[retry-strategy]]"]),
+        ("Retry Strategy", ["[[Retry-Strategy|the old one]]"], ["[[Retry-Strategy|the old one]]"]),
+        # Only the text matches, and the caller's link by the older title already leads there.
+        ("Another Name", ["[[Retry Strategy]]"], ["[[Retry Strategy]]"]),
     ])
     def test_the_link_joins_the_callers_own_and_is_not_doubled(
-        self, vault_dir: Path, capsys, monkeypatch, given, written
+        self, vault_dir: Path, capsys, monkeypatch, title, given, written
     ):
         _existing(vault_dir)
-        finding = {"type": "knowledge", "title": "Retry Strategy", "body": "Twin.", "owner": "b",
+        finding = {"type": "knowledge", "title": title, "body": "Exponential backoff everywhere.", "owner": "b",
                    "relations": {"related": given, "part_of": ["[[Resilience]]"]}}
         monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps(finding)))
         assert main(["--vault", str(vault_dir), "capture", "--stdin", "--force", "--json"]) == 0
