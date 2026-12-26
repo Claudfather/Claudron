@@ -938,8 +938,16 @@ vendor source; support for unobserved events is not promised by this snippet.
     live note, `data.duplicate_of` is that note's vault-relative path, the form
     `--update` takes (the first found, when several match). The key is absent
     otherwise, and from an engine predating it. `reason` says what matched, on a
-    suggestion and on such a create: the title, an alias, the file name or the
-    text. `reason` is prose for a person; the fields are what a program reads.
+    suggestion and on such a create: the same title, file name or text, or that
+    your title is one of its aliases. `reason` is prose for a person; the fields
+    are what a program reads.
+  - **The forced note links that note.** It gets a `related` link to it, added
+    to any the caller gave, by that note's file name or else its title,
+    whichever resolves to it once both notes exist. When neither does (a project
+    note wins a name it shares with a shared one, say), or a link would not read
+    back as the name, no link is written and `duplicate_of` alone says which
+    note it was.
+    A person note is linked only from another person note.
   - **Provenance rides in frontmatter, not in the body.** `--source-url URL`
     and `--source-type {url,file,inline,session}` (equally, the `source_url` /
     `source_type` keys of the `--stdin` JSON) write the SCHEMA.md optional

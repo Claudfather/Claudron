@@ -28,7 +28,14 @@ from typing import Callable
 
 import yaml
 
-from .knowledge import ensure_index, index_entry, write_index
+from .knowledge import (
+    build_resolution_index,
+    ensure_index,
+    index_entry,
+    resolve_target,
+    wikilink_targets,
+    write_index,
+)
 from . import ops
 from .runs import check_run_id, trailer
 from .tags import canonicalize
@@ -243,8 +250,9 @@ def find_duplicate(
 ) -> tuple[str, str, str, str] | None:
     """Dedup against index entries: (path, status, matched-name, what matched)
     for a live note whose title/alias/slug OR body content collides; None when
-    clear. "What matched" reads ``title``, ``alias``, ``file name`` or
-    ``text``, or one of the first three followed by ``and text``.
+    clear. "What matched" is a phrase for the reason: ``same title``, ``your
+    title is one of its aliases``, ``same file name`` or ``same text``, and
+    says so when the text matched as well as a name.
 
     Two signals, either sufficient: the title/alias/slug name set
     (:func:`claimed_names`), and a title-independent body fingerprint
@@ -266,17 +274,21 @@ def find_duplicate(
     for entry in entries:
         if entry.get("status", "") in DEDUP_EXEMPT:
             continue
+        by_alias = False
         if wanted == str(entry.get("title", "")).lower():
-            name_hit = "title"
+            what = "same title"
         elif wanted in claimed_names(entry):
-            name_hit = "alias"
+            what, by_alias = "your title is one of its aliases", True
         else:
-            name_hit = "file name" if entry.get("filename", "") == slug else ""
+            what = "same file name" if entry.get("filename", "") == slug else ""
         content_hit = bool(fingerprint) and entry.get("content_hash") == fingerprint
-        if name_hit or content_hit:
+        if what or content_hit:
             matched = entry.get("title") or entry.get("filename", "")
-            signals = " and ".join(s for s in (name_hit, "text" if content_hit else "") if s)
-            return entry["path"], str(entry.get("status", "")), str(matched), signals
+            if not what:
+                what = "same text"
+            elif content_hit:
+                what += " and the text is the same" if by_alias else " and text"
+            return entry["path"], str(entry.get("status", "")), str(matched), what
     return None
 
 
@@ -298,6 +310,25 @@ def _tier_label(project: str | None, fleet: str | None, note_type: str = "") -> 
     if fleet:
         return f"fleet:{fleet}"
     return "shared"
+
+
+def _link_name(path: str, entries: list[dict], newcomer: dict) -> str | None:
+    """What a ``[[link]]`` must say to reach the note at *path* once *newcomer* is
+    indexed beside it: its file name, else its title, else None (a name the new
+    note would win, one a link cannot hold, or a person note: only another person
+    note may name one, so none reaches a shared search through a link)."""
+    note = next(e for e in entries if e.get("path") == path)
+    personal = note.get("tier") == "personal" or note.get("type") == "person"
+    if personal and newcomer.get("type") != "person":
+        return None
+    index = build_resolution_index([*entries, newcomer])
+    for name in (str(note.get("filename") or ""), str(note.get("title") or "")):
+        if wikilink_targets(f"[[{name}]]") != [name]:
+            continue
+        hit = resolve_target(name, index)
+        if hit is not None and hit.get("path") == path:
+            return name
+    return None
 
 
 def capture(
@@ -353,11 +384,12 @@ def capture(
     if tags:  # the registry's canonical forms (#200 §3): an alias or a merged tag never lands as written
         tags = canonicalize(vault, tags)
 
-    text = compose_note(
+    draft = dict(
         note_type=note_type, title=title, owner=owner, body=body,
         tags=tags, maturity=MATURITY_VALUES[0],
-        source_url=source_url, source_type=source_type, kind=kind, relations=relations,
+        source_url=source_url, source_type=source_type, kind=kind,
     )
+    text = compose_note(**draft, relations=relations)
     fm, note_body, err = parse_note(text)
     findings = validate_note(
         fm, note_body, strict=True, path=f"{slugify(title)}.md",
@@ -379,11 +411,11 @@ def capture(
         reason = "strict-validated, no live duplicate" + (" (forced)" if force else "")
         dup = find_duplicate(index.get("entries", []), title, note_body)
         if dup is not None:
-            dup_path, dup_status, matched, signals = dup
+            dup_path, dup_status, matched, what = dup
+            found = f"'{matched}' already covers this: {what} ({dup_path}, status: {dup_status})"
             if force:
                 duplicate_of = dup_path
-                reason = (f"strict-validated, created anyway (forced): '{matched}' has the same "
-                          f"{signals} ({dup_path}, status: {dup_status})")
+                reason = f"strict-validated, created anyway (forced): {found}"
             else:
                 action = "suggest_supersede" if dup_status == "stale" else "suggest_update"
                 hint = (
@@ -394,19 +426,30 @@ def capture(
                 return WriteResult(
                     action=action,
                     path=dup_path,
-                    reason=(f"'{matched}' already covers this: same {signals} "
-                            f"({dup_path}, status: {dup_status}) — {hint}"),
+                    reason=f"{found} — {hint}",
                 )
 
         target = _free_slug(target_dir, slugify(title))
+        tier = _tier_label(project, fleet, note_type)
+        entry = index_entry(fm, note_body, target, tier, vault.root)
+
+        # A forced twin points back at the note it duplicates.
+        if duplicate_of is not None:
+            name = _link_name(duplicate_of, index["entries"], entry)
+            given = entry["relations"].get("related", [])
+            if name is not None and name.lower() not in [g.lower() for g in given]:
+                related = [*(relations or {}).get("related", []), f"[[{name}]]"]
+                linked = compose_note(**draft, relations={**(relations or {}), "related": related})
+                linked_entry = index_entry(parse_note(linked)[0], note_body, target, tier, vault.root)
+                if name in linked_entry["relations"].get("related", []):  # it reads back as written
+                    text, entry = linked, linked_entry
+
         target.parent.mkdir(parents=True, exist_ok=True)
         atomic_write_text(target, text)
 
         # Maintain the index: append the entry, write index.json last so its
         # mtime ≥ the note's — the next write loads instead of rebuilding.
-        index["entries"].append(
-            index_entry(fm, note_body, target, _tier_label(project, fleet, note_type), vault.root)
-        )
+        index["entries"].append(entry)
         write_index(vault, index)
 
         # DURABLE ON RETURN (#157). Still inside `vault_write_lock`, which this
