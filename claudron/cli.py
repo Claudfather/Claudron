@@ -946,10 +946,13 @@ def _emit_write_result(args, result) -> int:
         return 1
 
     if args.json:
+        data = {"action": result.action, "path": result.path,
+                "reason": result.reason, "written": result.written}
+        if result.duplicate_of:
+            data["duplicate_of"] = result.duplicate_of
         _emit_json(
             "capture",
-            {"action": result.action, "path": result.path,
-             "reason": result.reason, "written": result.written},
+            data,
             # A W108 rides the envelope's `warnings` array (#157): the note IS
             # written, so this must never reach `errors` — a consumer keying on
             # errors would read an uncommitted note as a failed write and retry
@@ -1641,7 +1644,8 @@ def main(argv=None) -> int:
     )
     p_capture.add_argument(
         "--force", action="store_true",
-        help="Create even when dedup would suggest updating an existing note",
+        help="Create even when dedup would suggest updating an existing note; "
+             "with --json the result's duplicate_of names that note",
     )
     p_capture.add_argument(
         "--no-commit", dest="no_commit", action="store_true",

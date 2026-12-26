@@ -933,6 +933,13 @@ vendor source; support for unobserved events is not promised by this snippet.
     write outcome that exits 1. (This `written` signal is specific to
     dedup-routed `capture`; the authoring door `new` always writes-or-errors —
     exit 0 means the note landed — so it carries no `written` field.)
+  - **`duplicate_of`, on a forced create only.** With `--force` the duplicate
+    check still runs, and the note is written whatever it finds. When it finds a
+    live note, `data.duplicate_of` is that note's vault-relative path, the form
+    `--update` takes (the first found, when several match). The key is absent
+    otherwise, and from an engine predating it. `reason` says what matched, on a
+    suggestion and on such a create: the title, an alias, the file name or the
+    text. `reason` is prose for a person; the fields are what a program reads.
   - **Provenance rides in frontmatter, not in the body.** `--source-url URL`
     and `--source-type {url,file,inline,session}` (equally, the `source_url` /
     `source_type` keys of the `--stdin` JSON) write the SCHEMA.md optional

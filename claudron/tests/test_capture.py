@@ -289,6 +289,40 @@ class TestCaptureDedup:
         assert rc == 0 and env["data"]["action"] == "created"
         assert env["data"]["path"].endswith("retry-strategy-2.md")
 
+    def _data(self, vault: Path, capsys, title: str, body: str, *extra: str) -> dict:
+        rc = main(["--vault", str(vault), "capture", "--type", "knowledge", "--title", title,
+                   "--body", body, "--owner", "b", "--json", *extra])
+        assert rc == 0
+        return json.loads(capsys.readouterr().out)["data"]
+
+    @pytest.mark.parametrize("title, body, matched", [
+        ("Retry Strategy", "New angle.", "same title"),
+        ("Backoff Policy", "New angle.", "same alias"),
+        ("Retry: Strategy", "New angle.", "same file name"),
+        ("Another Name", "Exponential backoff everywhere.", "same text"),
+        ("Retry Strategy", "Exponential backoff everywhere.", "same title and text"),
+    ])
+    def test_the_reason_says_what_matched(self, vault_dir: Path, capsys, title, body, matched):
+        _existing(vault_dir, aliases="Backoff Policy")
+        data = self._data(vault_dir, capsys, title, body)
+        assert data["action"] == "suggest_update"
+        assert f"already covers this: {matched} (" in data["reason"]
+        assert "duplicate_of" not in data  # a suggestion's `path` already is that note
+
+    def test_a_forced_create_names_the_note_it_duplicates(self, vault_dir: Path, capsys):
+        _existing(vault_dir)
+        data = self._data(vault_dir, capsys, "Retry Strategy", "Deliberate twin.", "--force")
+        assert data["action"] == "created"
+        assert data["duplicate_of"] == "_shared/knowledge/retry-strategy.md"
+        assert "same title" in data["reason"]
+        assert "no live duplicate" not in data["reason"]
+
+    def test_a_forced_create_with_no_duplicate_says_so(self, vault_dir: Path, capsys):
+        _existing(vault_dir)
+        data = self._data(vault_dir, capsys, "Circuit Breakers", "Trip after 5.", "--force")
+        assert data["reason"] == "strict-validated, no live duplicate (forced)"
+        assert "duplicate_of" not in data
+
 
 class TestCaptureUpdate:
     def test_update_appends_addendum_and_bumps_updated(self, vault_dir: Path, capsys):
