@@ -1859,6 +1859,7 @@ class TestTheLiveTreeOnlyFastForwards:
             "reported OK — a killed integration must be reported")
         assert not (b / ".git" / "rebase-merge").exists()
         assert not (b / ".git" / "rebase-apply").exists()
+        assert ".claudron-integrate-" not in _git(b, "worktree", "list").stdout
 
     # --- the classifier's OTHER THREE outcomes, each PRODUCED -------------
     #
@@ -2044,6 +2045,53 @@ class TestTheLiveTreeOnlyFastForwards:
         assert not result.ok
         assert _tree_fingerprint(b) == before, "the live tree moved on a refusal"
 
+    @pytest.mark.parametrize("route", ["success", "refused", "session-end"])
+    def test_operator_integration_branches_survive_sync(self, synced_pair, route):
+        """#271. An unmerged branch and a moved timestamp branch both belong to the user."""
+        from claudron.hooks import hook_session_end
+
+        _, b = synced_pair
+        branch = "tmp/integrate-operator"
+        moved = "tmp/integrate-1700000000"
+        _git(b, "branch", moved)
+        _git(b, "switch", "-c", branch)
+        _git(b, "commit", "--allow-empty", "-m", "unmerged operator work")
+        _git(b, "switch", moved)
+        _git(b, "commit", "--allow-empty", "-m", "repurposed branch")
+        _git(b, "switch", "main")
+        if route == "refused":
+            _git(b, "switch", "-c", "docs/side")
+        elif route == "session-end":
+            _git(b, "commit", "--allow-empty", "-m", "ready to push")
+        before = _git(b, "show-ref", "--heads").stdout
+
+        if route == "refused":
+            assert "docs/side" in sync(detect(b)).detail
+        elif route == "session-end":
+            assert hook_session_end(detect(b), {}, agent_cli="codex") == 0
+            assert _git(b, "rev-parse", "origin/main").stdout == _git(b, "rev-parse", "HEAD").stdout
+        else:
+            assert sync(detect(b)).ok
+
+        assert _git(b, "show-ref", "--heads").stdout == before
+
+    def test_replay_never_updates_other_refs(self, synced_pair):
+        a, b = synced_pair
+        self._diverge(a, b, conflict=False)
+        _git(b, "config", "rebase.updateRefs", "true")
+        _git(b, "branch", "operator-backup")
+        before = _git(b, "rev-parse", "HEAD").stdout
+        # Git accepts a branch named after a full object ID as a replay target.
+        lookalike = "refs/heads/" + before.strip()
+        _git(b, "update-ref", lookalike, before.strip())
+
+        result = sync(detect(b), pull=True, push=False)
+        assert result.ok, result.detail
+        assert _git(b, "rev-parse", "HEAD").stdout != before
+        assert _git(b, "rev-parse", "operator-backup").stdout == before
+        assert _git(b, "rev-parse", lookalike).stdout == before
+        assert _git(b, "config", "rebase.updateRefs").stdout.strip() == "true"
+
     def test_a_clean_divergence_integrates_and_leaves_no_debris(self, synced_pair):
         a, b = synced_pair
         self._diverge(a, b, conflict=False)
@@ -2142,31 +2190,57 @@ class TestTheLiveTreeOnlyFastForwards:
             "the racing commit's file was discarded — exactly what the refusal "
             "exists to prevent")
 
-    def test_a_killed_runs_leftovers_are_swept_by_the_NEXT_sync(self, synced_pair):
-        """#158 step 2. `_reap_integration` runs in a `finally`, which covers
-        every exit the process survives — but not a SIGKILL or a reboot. So the
-        next sync sweeps, and that sweep was DEAD CODE until mutation testing
-        showed the function was defined and never called.
-
-        Unconditional rather than flag-gated: leftovers can predate a disarm, and
-        a sweep that only ran while armed would strand exactly the debris a
-        backout leaves behind.
-        """
+    @pytest.mark.parametrize("state", ["gone", "moved", "active", "unreadable", "refused"])
+    def test_a_killed_runs_leftovers_are_swept_by_the_NEXT_sync(
+            self, synced_pair, monkeypatch, state):
+        """#158, #271. Capture a real engine registration before replay. Simulate
+        a lost process by exhausting its budget, including the finally block."""
         a, b = synced_pair
-        # Debris a killed run leaves: a tmp branch and a registered worktree whose
-        # directory is gone.
-        _git(b, "branch", "tmp/integrate-1700000000")
-        ghost = b.parent / "ghost-worktree"
-        _git(b, "worktree", "add", "--detach", str(ghost), "HEAD")
-        shutil.rmtree(ghost)                     # the directory dies, admin stays
-        assert "tmp/integrate-1700000000" in _git(b, "branch", "--list").stdout
+        self._diverge(a, b, conflict=False)
+        real = sync_mod.run_git
+        worktrees = []
 
-        sync(detect(b), pull=False, push=False, timeout=60.0)
+        def expire(root, *args, **kwargs):
+            if args[0] == "rebase":
+                worktrees.append(root)
+            if worktrees:
+                raise SyncTimeout("deadline expired")
+            return real(root, *args, **kwargs)
 
-        assert "tmp/integrate-" not in _git(b, "branch", "--list").stdout, (
-            "a killed run's temporary branch survived the next sync")
-        assert "ghost-worktree" not in _git(b, "worktree", "list").stdout, (
-            "a killed run's worktree registration survived the next sync")
+        with monkeypatch.context() as patch:
+            patch.setattr(sync_mod, "run_git", expire)
+            assert not sync(detect(b), pull=True, push=False).ok
+        wt, = worktrees
+        assert _git(wt, "branch", "--show-current").stdout == ""
+        if state == "moved":
+            _git(wt, "commit", "--allow-empty", "-m", "rescued work")
+        if state != "active":
+            shutil.rmtree(wt)  # The registration survives the directory.
+        if state == "refused":
+            _git(b, "switch", "-c", "docs/side")
+        if state == "unreadable":
+            def failed_listing(root, *args, **kwargs):
+                result = real(root, *args, **kwargs)
+                if args[:2] == ("worktree", "list"):
+                    result.returncode = 1  # Even plausible stdout is unusable.
+                return result
+
+            monkeypatch.setattr(sync_mod, "run_git", failed_listing)
+
+        # An unrelated registration whose directory is gone must survive too.
+        other = b.parent / ".claudron-integrate-operator"
+        _git(b, "worktree", "add", "--detach", str(other), "HEAD")
+        shutil.rmtree(other)
+        before = _git(b, "worktree", "list", "--porcelain").stdout
+        assert str(wt) in before
+        result = sync(detect(b), pull=False, push=False)
+        assert result.ok == (state != "refused"), result.detail
+        after = _git(b, "worktree", "list", "--porcelain").stdout
+        assert str(other) in after
+        if state == "gone":
+            assert str(wt) not in after
+        else:
+            assert after == before
 
 
 class TestCommitPathsCommitsOnlyItsPaths:

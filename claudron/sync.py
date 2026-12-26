@@ -25,6 +25,7 @@ from __future__ import annotations
 import json
 import locale
 import os
+import re
 import shutil
 import signal
 import socket
@@ -298,6 +299,10 @@ def run_git(root: Path, *args: str, timeout: float | None = None,
     prefix: list[str] = []
     if args and args[0] in _WRITES_COMMITS and not _has_git_identity(root):
         prefix = list(_FALLBACK_IDENTITY)
+    if args and args[0] == "rebase":
+        # A user's rebase.updateRefs=true would move other local branches
+        # pointing at commits replayed even in a detached worktree.
+        prefix.extend(("-c", "rebase.updateRefs=false"))
     nul = "-z" in (args[:args.index("--")] if "--" in args else args)
     try:
         out = _run_command(
@@ -307,6 +312,7 @@ def run_git(root: Path, *args: str, timeout: float | None = None,
     except (FileNotFoundError, PermissionError) as exc:
         raise SyncError(f"git is unavailable: {exc}") from exc
     except subprocess.TimeoutExpired as exc:
+        _remaining()  # Preserve the shared hook deadline when this call spent the last of it.
         raise SyncTimeout(f"git {' '.join(args)} timed out") from exc
     if nul:
         out.stdout = os.fsdecode(out.stdout)
@@ -1005,53 +1011,66 @@ def _declares_reviewed(text: str) -> bool:
     return bool(fm) and is_reviewed(fm.get("maturity"))
 
 
-def _reap_integration(root: Path, wt: Path | None, branch: str | None,
-                      t: float) -> None:
-    """Remove a throwaway worktree and its temporary branch. Never raises.
+_INTEGRATION_PREFIX = ".claudron-integrate-"
+_INTEGRATION_OWNER = "claudron integration "
 
-    CALLED FROM A `finally`, ON EVERY EXIT PATH, because the paths that most need
-    it are the ones nobody planned to take — a conflict, a kill, an unexpected
-    exception. A worktree left behind on each sync is a slow leak on the SD card
-    whose failure is this estate's known outage cause, so "clean up on success"
-    is the shape that fills the disk.
 
-    Best-effort: a reap that raised would turn a reported conflict into a crash,
-    and by the time it runs the live tree is already safe.
+def _reap_integrations(root: Path, t: float, *, current: Path | None = None,
+                       start: str = "", tips: tuple[str, ...] = ()) -> None:
+    """Remove only our detached worktree or an unchanged, vanished predecessor.
+
+    Git records the owner and starting tip at creation. A name alone proves
+    nothing. Never prune other worktrees or delete a shared branch (#271).
     """
-    if wt is not None:
-        try:
-            run_git(root, "worktree", "remove", "--force", str(wt), timeout=t)
-        except SyncError:
-            pass
-        if wt.exists():
-            shutil.rmtree(wt, ignore_errors=True)
-    if branch:
-        try:
-            run_git(root, "branch", "-D", branch, timeout=t)
-        except SyncError:
-            pass
     try:
-        run_git(root, "worktree", "prune", timeout=t)
-    except SyncError:
-        pass
-
-
-def _prune_stale_integrations(root: Path, t: float) -> None:
-    """Sweep debris from a run that died where even the `finally` could not run —
-    a SIGKILL, a reboot, a pulled plug. Called at the START of every sync, so a
-    killed run's leftovers never accumulate across runs."""
-    try:
-        run_git(root, "worktree", "prune", timeout=t)
-        listing = run_git(root, "branch", "--list", "tmp/integrate-*", timeout=t)
-    except SyncError:
-        return
-    for line in (listing.stdout or "").splitlines():
-        name = line.strip().lstrip("* ").strip()
-        if name.startswith("tmp/integrate-"):
-            try:
-                run_git(root, "branch", "-D", name, timeout=t)
-            except SyncError:
-                pass
+        listing = run_git(root, "worktree", "list", "--porcelain", "-z", timeout=t)
+        if listing.returncode or listing.stderr or not listing.stdout.endswith("\0\0"):
+            return
+        records = listing.stdout[:-2].split("\0\0")
+        root = root.resolve()
+        if not any(row.startswith(f"worktree {root}\0") for row in records):
+            return  # Git found an ancestor repository.
+        for row in records:
+            fields = row.split("\0")
+            if len(fields) != 4 or fields[2] != "detached":
+                continue
+            location, head, _, owner = fields
+            if not location.startswith("worktree ") or not head.startswith("HEAD "):
+                continue
+            wt = Path(location.removeprefix("worktree "))
+            if wt.parent != root.parent or not wt.name.startswith(_INTEGRATION_PREFIX):
+                continue
+            tip = head.removeprefix("HEAD ")
+            if not re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", tip) or not tip.strip("0"):
+                continue
+            if owner != f"locked {_INTEGRATION_OWNER}{start or tip}":
+                continue
+            if current is None:
+                # A missing directory is positive evidence of inactivity.
+                # A failed stat, an existing symlink or a moved tip is not.
+                try:
+                    wt.lstat()
+                except FileNotFoundError:
+                    pass
+                else:
+                    continue
+            elif wt != current:
+                continue
+            elif tip not in tips:
+                # A kill after a successful pick leaves an intermediate tip.
+                # Require Git's record of the pick for this exact private HEAD.
+                if not _rebase_marker_dir(_git_dir(wt, t)):
+                    continue
+                last = run_git(wt, "reflog", "show", "-1", "--format=%H%x00%gs",
+                               "HEAD", timeout=t, stdout_is_data=False)
+                if last.returncode or not last.stdout.startswith(f"{tip}\0rebase (pick):"):
+                    continue
+            unlocked = run_git(root, "worktree", "unlock", str(wt), timeout=t)
+            if not unlocked.returncode:
+                force = ("--force",) if current else ()
+                run_git(root, "worktree", "remove", *force, str(wt), timeout=t)
+    except (SyncError, OSError):
+        pass  # Cleanup must never mask an integration failure.
 
 
 def _integrate_in_worktree(root: Path, t: float) -> tuple[bool, str, list[str]]:
@@ -1125,24 +1144,20 @@ def _integrate_in_worktree(root: Path, t: float) -> tuple[bool, str, list[str]]:
         return True, "", []
 
     # --- genuinely divergent: integrate OFF the live tree -------------------
-    wt = Path(tempfile.mkdtemp(prefix=".claudron-integrate-", dir=str(root.parent)))
-    shutil.rmtree(wt, ignore_errors=True)       # git creates it itself
-    tmp_branch = f"tmp/integrate-{int(time.time())}"
+    wt = Path(tempfile.mkdtemp(prefix=_INTEGRATION_PREFIX, dir=root.resolve().parent))
+    reserved = wt.lstat()
+    tip = ""
     try:
-        added = run_git(root, "worktree", "add", "--detach", str(wt), start, timeout=t)
+        added = run_git(root, "worktree", "add", "--detach", "--lock", "--reason",
+                        _INTEGRATION_OWNER + start, str(wt), start, timeout=t)
         if added.returncode != 0:
             said = (added.stderr or added.stdout).strip()[:200]
             return False, f"could not create an integration worktree: {said}", []
-        # git REFUSES to rebase a detached HEAD ("HEAD does not point to a
-        # branch"), measured on the two-clone fixture — hence a temporary branch,
-        # and a SHA target, since a detached worktree has no upstream of its own.
-        sw = run_git(wt, "switch", "-c", tmp_branch, timeout=t)
-        if sw.returncode != 0:
-            said = (sw.stderr or sw.stdout).strip()[:200]
-            return False, f"could not start the integration branch: {said}", []
 
+        # Replay on the worktree's private detached HEAD. The second argument
+        # can name a branch, even one named like a full SHA. ^0 forces a commit.
         try:
-            rebased = run_git(wt, "rebase", up, timeout=t, stdout_is_data=False)
+            rebased = run_git(wt, "rebase", up, f"{start}^0", timeout=t, stdout_is_data=False)
         except SyncTimeout:
             # THE KILL PATH, and the reason this design exists: the live tree was
             # never touched, so there is nothing to abort, nothing to repair, and
@@ -1178,7 +1193,12 @@ def _integrate_in_worktree(root: Path, t: float) -> tuple[bool, str, list[str]]:
                            f"{said} — commit the local change and re-run"), []
         return True, "", []
     finally:
-        _reap_integration(root, wt, tmp_branch, t)
+        try:
+            if os.path.samestat(reserved, wt.lstat()):
+                _reap_integrations(root, t, current=wt, start=start, tips=(start, up, tip))
+                wt.rmdir()  # An empty reservation left by a failed add.
+        except OSError:
+            pass
 
 
 def sync(
@@ -1234,15 +1254,6 @@ def sync(
         # while every check anyone ran reported the tree clean (#147).
         # Reporting and stopping is the whole remedy: repairing a stopped
         # rebase stays the human's call, exactly as on the conflict path below.
-        # Sweep debris from a run that died where even the `finally` could not
-        # run -- a SIGKILL, a reboot (#158 step 2). Runs every sync, before
-        # anything else touches the tree, so a dead run's debris never outlives
-        # the next one.
-        # `worktree prune` only drops admin files for worktrees whose directory
-        # is already gone, and the branch delete is scoped to `tmp/integrate-*`,
-        # so it cannot touch an operator's own worktree or branch.
-        _prune_stale_integrations(root, t)
-
         interrupted = _interrupted_state(root, git_dir, t)
         if interrupted:
             result.detail = (
@@ -1321,6 +1332,8 @@ def sync(
             # failed stage followed when sync still staged files itself).
             result.detail = _detail(f"could not read the tree's status ({said}); nothing was committed")
             return _done(result)
+        # Only after the refusal checks, under the same writer lock (#158).
+        _reap_integrations(root, t)
         if entries:
             staged = {path for x, _y, path in entries if x not in " ?!"}
             # Staged by hand or by the door, a credential-shaped name or a file
