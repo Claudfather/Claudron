@@ -282,8 +282,11 @@ claudron lookup --json "connection pooling"
 ```
 
 - **`recall`** emits markdown on stdout, budget-capped, intended to be injected
-  verbatim into an agent's context. It **abstains**: a weak match injects
-  nothing rather than padding the brief with noise. Reviewed conventions can
+  verbatim into an agent's context. The relevance pass **abstains** below 50. A project name
+  searches indexed fields only. An explicit query can also search bodies when
+  indexed matches fall below 50. Exact titles and aliases still work, including
+  short names. Other matches use whole words and ignore common prose words.
+  Ordinary body hits can appear in lookup without clearing the brief's floor. Reviewed conventions can
   appear even with no matching notes; unreviewed conventions are identified
   without their body. Drafts appear in an Unverified section without their
   bodies. See the [trust-aware read contract](../specs/CLI_CONTRACT.md#command-specific-contracts).

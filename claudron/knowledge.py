@@ -13,8 +13,10 @@ from __future__ import annotations
 
 import json
 import re
+from collections import Counter
 from dataclasses import dataclass
 from datetime import date
+from math import log
 from pathlib import Path
 from typing import NamedTuple
 
@@ -79,7 +81,7 @@ class KnowledgeResult:
 
 W_TITLE_EXACT = 100
 W_ALIAS_EXACT = 90
-W_TITLE_SUBSTR = 80
+W_TITLE_PHRASE = 90
 W_HEADING = 70
 W_TAG_EXACT = 60
 W_TITLE_WORD_OVERLAP = 50
@@ -91,14 +93,7 @@ W_BODY_EXTRA_CAP = 25
 
 TIER_A_THRESHOLD = 50  # if best Tier A score < this, fall back to Tier B
 
-W_WORD_BOUNDARY_BONUS = 10  # bonus when substring match aligns to word boundaries
-
 SCORE_CAP = 200
-
-
-def _is_word_boundary_match(needle: str, haystack: str) -> bool:
-    """True if *needle* appears in *haystack* at word boundaries on both sides."""
-    return bool(re.search(r"\b" + re.escape(needle) + r"\b", haystack))
 
 
 def _derive_title(stem: str) -> str:
@@ -429,120 +424,100 @@ def index_divergence(vault: "Vault", *, quarantined: set[str] | None = None) -> 
 # ── scoring ──────────────────────────────────────────────────────────
 
 
-def _score_term(
-    term: str,
-    title: str,
-    tags: list[str],
-    filename: str,
-    *,
-    title_weight: int,
-    boundary_bonus: int = 0,
-) -> tuple[int, str]:
-    """Score one lowercased term against an entry's title/tags/filename.
-
-    Shared by both `_score_index_entry` passes; they differ only in
-    `title_weight` and whether `boundary_bonus` applies.
-    """
-    total = 0
-    best_type = "none"
-    if term in title:
-        total += title_weight
-        if boundary_bonus and _is_word_boundary_match(term, title):
-            total += boundary_bonus
-        best_type = "title"
-    if any(term == t for t in tags):
-        total += W_TAG_EXACT
-        if best_type == "none":
-            best_type = "tag"
-    if any(term in t for t in tags) and not any(term == t for t in tags):
-        total += W_TAG_PARTIAL
-        if best_type == "none":
-            best_type = "tag"
-    if term in filename:
-        total += W_FILENAME
-        if best_type == "none":
-            best_type = "filename"
-    return total, best_type
+# Ignore prose glue in fuzzy matches. Exact titles and aliases bypass this filter.
+_STOPWORDS = frozenset("""
+    a an and are as at be by do does for from how i in is it of on or our
+    the this to was we what when where which who why with you your
+""".split())
 
 
-def _score_index_entry(query: str, entry: dict) -> tuple[int, str]:
-    """Score a single index entry against *query*. Returns (score, match_type)."""
-    q = query.lower()
+def _words(text: str) -> list[str]:
+    # Hyphens and underscores both separate words in note names.
+    return re.findall(r"[^\W_]+", text.lower())
 
-    title = entry.get("title", "").lower()
-    tags = [str(t).lower() for t in entry.get("tags", [])]
-    aliases = [str(a).lower() for a in entry.get("aliases", [])]
+
+def _terms(query: str) -> list[str]:
+    words = _words(query)
+    if not words and query.strip():  # e.g. a literal emoji
+        return [query.strip()]
+    return list(dict.fromkeys(w for w in words if w not in _STOPWORDS
+                              and (len(w) >= 3 or len(words) == 1)))
+
+
+def _weights(query: str, entries: list[dict]) -> dict[str, float]:
+    """Smoothed inverse document frequency over eligible indexed fields."""
+    terms = _terms(query)
+    if len(terms) < 2:
+        return dict.fromkeys(terms, 1.0)
+    counts = Counter()
+    for e in entries:
+        fields = [e["title"], e["filename"], *e["tags"]]
+        counts.update(set(_words(" ".join(map(str, fields)))).intersection(terms))
+    return {t: 1 + log((1 + len(entries)) / (1 + counts[t])) for t in terms}
+
+
+def _score_index_entry(query: str, entry: dict, weights: dict[str, float] | None = None) -> tuple[int, str]:
+    """Keep explicit names intact. Average fuzzy evidence across distinct terms."""
+    q = query.strip().lower()
+    title = str(entry.get("title", "")).lower()
+    if q and q == title:
+        return W_TITLE_EXACT, "title"
+    if q and q in (str(a).lower() for a in entry.get("aliases", [])):
+        return W_ALIAS_EXACT, "alias"
     filename = entry.get("filename", "").lower()
+    if q and q == entry.get("path", "").lower():
+        return W_FILENAME, "filename"
+    if weights is None:  # single-entry caller (subject resolution)
+        weights = dict.fromkeys(_terms(q), 1.0)
+    if not weights:
+        return (W_FILENAME, "filename") if q and q == filename else (0, "none")
 
-    # Try single-substring first (exact phrase match scores higher)
-    if q == title:
-        return min(W_TITLE_EXACT, SCORE_CAP), "title"
-    if q in aliases:
-        return min(W_ALIAS_EXACT, SCORE_CAP), "alias"
-
-    # Single phrase substring (word-boundary matches score higher)
-    total, best_type = _score_term(
-        q,
-        title,
-        tags,
-        filename,
-        title_weight=W_TITLE_SUBSTR,
-        boundary_bonus=W_WORD_BOUNDARY_BONUS,
-    )
-    if total > 0:
-        return min(total, SCORE_CAP), best_type
-
-    # Multi-word tokenization: score each word independently
-    tokens = q.split()
-    if len(tokens) > 1:
-        token_total = 0
-        token_type = "none"
-        for token in tokens:
-            term_total, term_type = _score_term(
-                token, title, tags, filename, title_weight=W_TITLE_WORD_OVERLAP
-            )
-            token_total += term_total
-            if token_type == "none":
-                token_type = term_type
-        if token_total > 0:
-            return min(token_total, SCORE_CAP), token_type
-
-    return 0, "none"
+    tags = {str(t).lower() for t in entry.get("tags", [])}
+    if len(weights) > 1 and q in tags:
+        return W_TAG_EXACT, "tag"
+    tag_words = set(_words(" ".join(tags)))
+    title_words = set(_words(title))
+    file_words = set(_words(filename))
+    phrase = q in title and re.search(r"(?<![^\W_])" + re.escape(q) + r"(?![^\W_])", title)
+    total = 0.0
+    kind = "none"
+    for term, weight in weights.items():
+        score = 0
+        if phrase or term in title_words:
+            score += W_TITLE_PHRASE if phrase else W_TITLE_WORD_OVERLAP
+            kind = "title"
+        if term in tags or term in tag_words:
+            score += W_TAG_EXACT if term in tags else W_TAG_PARTIAL
+            if kind != "title":
+                kind = "tag"
+        if term in file_words:
+            score += W_FILENAME
+            if kind == "none":
+                kind = "filename"
+        total += weight * score
+    return round(total / sum(weights.values())), kind
 
 
-def _score_body(query: str, doc: KnowledgeDoc) -> tuple[int, str]:
-    """Tier B: score against body content (headings + body text)."""
-    q = query.lower()
-    body = doc.body.lower()
-    total = 0
-    best_type = "none"
-
-    # Check headings
-    for line in doc.body.splitlines():
-        if re.match(r"^#{1,3}\s", line) and q in line.lower():
-            total += W_HEADING
-            best_type = "heading"
-            break
-
-    # Body substring
-    matches = body.count(q)
-    if matches > 0:
-        total += W_BODY
-        if best_type == "none":
-            best_type = "content"
-        extra = min((matches - 1) * W_BODY_EXTRA, W_BODY_EXTRA_CAP)
-        total += extra
-
-    # Multi-word tokenization for body
-    if total == 0:
-        tokens = q.split()
-        if len(tokens) > 1:
-            token_hits = sum(1 for t in tokens if t in body)
-            if token_hits > 0:
-                total += W_BODY * token_hits // len(tokens)
-                best_type = "content"
-
-    return min(total, SCORE_CAP), best_type
+def _score_body(weights: dict[str, float], doc: KnowledgeDoc) -> tuple[int, str]:
+    """Apply the same term boundaries and normalization to fallback results."""
+    counts = Counter(_words(doc.body))
+    headings = {word for line in doc.body.splitlines() if re.match(r"^#{1,3}\s", line)
+                for word in _words(line)}
+    total = 0.0
+    kind = "content"
+    for term, weight in weights.items():
+        hits = counts[term] if term.isalnum() else doc.body.count(term)
+        # A regular plural can contribute weak body evidence in a prose
+        # query. It cannot match an implicit project name or a heading.
+        if not hits and len(weights) > 1 and len(term) >= 4 and term.isascii() and term.isalpha():
+            hits = counts[term + "s"]
+        if hits:
+            score = W_BODY + min((hits - 1) * W_BODY_EXTRA, W_BODY_EXTRA_CAP)
+            if term in headings:
+                score += W_HEADING
+                kind = "heading"
+            total += weight * score
+    return round(total / sum(weights.values())), kind
 
 
 # ── filtering ────────────────────────────────────────────────────────
@@ -624,6 +599,7 @@ def lookup(
         eligible.add(f"project:{project}")
     if fleet:
         eligible.add(f"fleet:{fleet}")
+    entries = []
     for entry in index.get("entries", []):
         if restrict_tiers and entry.get("tier", "shared") not in eligible:
             continue
@@ -634,9 +610,23 @@ def lookup(
         if not include_external and trust_class(entry.get("maturity", ""), entry.get("source_type", "")) \
                 == "external":
             continue  # decided from the index, before the note is opened
-        score, match_type = _score_index_entry(query, entry)
-        if score <= 0:
-            continue
+        entries.append(entry)
+
+    weights = _weights(query, entries)
+    candidates = []
+    for entry in entries:
+        score, match_type = _score_index_entry(query, entry, weights)
+        if score > 0:
+            key = _rank_key(entry["maturity"], entry["source_type"], score, entry["tier"], entry["path"])
+            candidates.append((key, entry, score, match_type))
+    candidates.sort(key=lambda row: row[0])
+    rank_changed = False
+    for key, entry, score, match_type in candidates:
+        # Refill rejected rows, and keep weak candidates for merging on fallback.
+        if not rank_changed and limit is not None and len(results) >= 2 * limit and (
+            not tier_b or best_a_score >= TIER_A_THRESHOLD
+        ):
+            break
         doc_path = vault.root / entry["path"]
         doc = _parse_doc(doc_path, entry.get("tier", "shared"))
         # A warm index can still describe a note's old status or maturity.
@@ -647,18 +637,22 @@ def lookup(
             continue
         if not include_external and doc.trust == "external":
             continue
+        # A live demotion invalidates the cached order. Keep looking for
+        # reviewed notes even if enough lower-trust hits have been opened.
+        if key != _rank_key(doc.maturity, doc.source_type, score, doc.tier, entry["path"]):
+            rank_changed = True
         best_a_score = max(best_a_score, score)
         results.append(KnowledgeResult(doc=doc, score=score, match_type=match_type))
 
     # ── Tier B: full-text fallback ──
-    if tier_b and best_a_score < TIER_A_THRESHOLD:
+    if weights and tier_b and best_a_score < TIER_A_THRESHOLD:
         result_by_path = {r.doc.source_path: r for r in results}
         for doc in _collect_all_docs(vault, project=project, fleet=fleet, restrict_tiers=restrict_tiers):
             if doc.note_type == "person" or _is_doc_excluded(
                 doc, include_archived, include_expired, as_of=effective_day,
             ):
                 continue
-            score, match_type = _score_body(query, doc)
+            score, match_type = _score_body(weights, doc)
             if score > 0:
                 existing = result_by_path.get(doc.source_path)
                 if existing is not None:
@@ -676,20 +670,19 @@ def lookup(
     if not include_external:  # Tier B parsed every note; drop its external drafts too
         results = [r for r in results if r.doc.trust != "external"]
 
-    def _sort_key(r: KnowledgeResult) -> tuple:
-        # Reviewed notes first (a high-scoring draft must never outrank a note a
-        # person verified), then the unrated notes and the authored drafts by
-        # score, then an included external draft. Keying the first group on
-        # `trusted` put every unrated note above every draft too, so a fresh
-        # capture sank below weaker matches (#247). At equal score a trusted note
-        # goes first (unrated before draft), then -ladder_index (canonical before
-        # verified), then tier. ladder_index > 0 is verified(1) or canonical(2).
-        group = 0 if ladder_index(r.doc.maturity) > 0 else 2 if r.doc.trust == "external" else 1
-        return (group, -r.score, not r.doc.trusted, -ladder_index(r.doc.maturity),
-                _tier_rank(r.doc.tier))
-
-    results.sort(key=_sort_key)
+    results.sort(key=lambda r: _rank_key(
+        r.doc.maturity, r.doc.source_type, r.score, r.doc.tier,
+        str(r.doc.source_path.relative_to(vault.root)),
+    ))
     return results[:limit]
+
+
+def _rank_key(maturity: str, source_type: str, score: int, tier: str, path: str) -> tuple:
+    """Same trust-first ordering before and after live eligibility checks (#247)."""
+    trust = trust_class(maturity, source_type)
+    level = ladder_index(maturity)
+    group = 0 if level > 0 else 2 if trust == "external" else 1
+    return group, -score, trust != "trusted", -level, _tier_rank(tier), path
 
 
 def _collect_all_docs(
