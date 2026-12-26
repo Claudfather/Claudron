@@ -87,6 +87,9 @@ class WriteResult:
     #: ``errors``, which is non-empty exactly when nothing was written — so a
     #: consumer must never treat a warning as a reason to retry the write.
     warnings: list[Finding] = field(default_factory=list)
+    #: A forced ``created`` only: the live note the duplicate check found, a path
+    #: like a suggestion's ``path``. ``to_dict()`` leaves it out when unset.
+    duplicate_of: str | None = None
 
     @property
     def written(self) -> bool:
@@ -102,6 +105,8 @@ class WriteResult:
         data["errors"] = [f.to_dict() for f in self.errors]
         data["warnings"] = [f.to_dict() for f in self.warnings]
         data["written"] = self.written
+        if self.duplicate_of is None:
+            del data["duplicate_of"]
         return data
 
 
@@ -235,9 +240,11 @@ def resolve_target_dir(
 
 def find_duplicate(
     entries: list[dict], title: str, body: str = ""
-) -> tuple[str, str, str] | None:
-    """Dedup against index entries: (path, status, matched-name) for a live
-    note whose title/alias/slug OR body content collides; None when clear.
+) -> tuple[str, str, str, str] | None:
+    """Dedup against index entries: (path, status, matched-name, what matched)
+    for a live note whose title/alias/slug OR body content collides; None when
+    clear. "What matched" reads ``title``, ``alias``, ``file name`` or
+    ``text``, or one of the first three followed by ``and text``.
 
     Two signals, either sufficient: the title/alias/slug name set
     (:func:`claimed_names`), and a title-independent body fingerprint
@@ -259,11 +266,17 @@ def find_duplicate(
     for entry in entries:
         if entry.get("status", "") in DEDUP_EXEMPT:
             continue
-        name_hit = wanted in claimed_names(entry) or entry.get("filename", "") == slug
+        if wanted == str(entry.get("title", "")).lower():
+            name_hit = "title"
+        elif wanted in claimed_names(entry):
+            name_hit = "alias"
+        else:
+            name_hit = "file name" if entry.get("filename", "") == slug else ""
         content_hit = bool(fingerprint) and entry.get("content_hash") == fingerprint
         if name_hit or content_hit:
             matched = entry.get("title") or entry.get("filename", "")
-            return entry["path"], str(entry.get("status", "")), str(matched)
+            signals = " and ".join(s for s in (name_hit, "text" if content_hit else "") if s)
+            return entry["path"], str(entry.get("status", "")), str(matched), signals
     return None
 
 
@@ -361,10 +374,17 @@ def capture(
     with vault_write_lock(vault):
         index = ensure_index(vault)
 
-        if not force:
-            dup = find_duplicate(index.get("entries", []), title, note_body)
-            if dup is not None:
-                dup_path, dup_status, matched = dup
+        # A forced create looks too: it writes anyway and says what it found.
+        duplicate_of = None
+        reason = "strict-validated, no live duplicate" + (" (forced)" if force else "")
+        dup = find_duplicate(index.get("entries", []), title, note_body)
+        if dup is not None:
+            dup_path, dup_status, matched, signals = dup
+            if force:
+                duplicate_of = dup_path
+                reason = (f"strict-validated, created anyway (forced): '{matched}' has the same "
+                          f"{signals} ({dup_path}, status: {dup_status})")
+            else:
                 action = "suggest_supersede" if dup_status == "stale" else "suggest_update"
                 hint = (
                     "it is stale — supersede it (superseded_by) with a fresh note"
@@ -374,7 +394,8 @@ def capture(
                 return WriteResult(
                     action=action,
                     path=dup_path,
-                    reason=f"'{matched}' already covers this ({dup_path}, status: {dup_status}) — {hint}",
+                    reason=(f"'{matched}' already covers this: same {signals} "
+                            f"({dup_path}, status: {dup_status}) — {hint}"),
                 )
 
         target = _free_slug(target_dir, slugify(title))
@@ -406,8 +427,9 @@ def capture(
     return WriteResult(
         action="created",
         path=str(target),
-        reason="strict-validated, no live duplicate" + (" (forced)" if force else ""),
+        reason=reason,
         warnings=commit_warnings,
+        duplicate_of=duplicate_of,
     )
 
 
