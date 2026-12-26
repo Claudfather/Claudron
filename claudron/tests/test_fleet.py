@@ -45,6 +45,14 @@ class TestFleetAdd:
             assert rc == 2
             assert "reserved name" in capsys.readouterr().err
 
+    def test_rejects_reserved_names_in_any_casing(self, vault_dir: Path, capsys):
+        """A disk that ignores case reads another casing as the reserved folder itself."""
+        for name in ("_Unindexed", "Projects"):
+            rc = main(["--vault", str(vault_dir), "fleet", "add", name])
+            assert rc == 2
+            assert "reserved name" in capsys.readouterr().err
+            assert not (vault_dir / name / "fleet.yaml").exists()
+
 
 class TestFleetList:
     def test_lists_fleets(self, vault_with_fleet: Path, capsys):

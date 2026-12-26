@@ -179,15 +179,13 @@ def test_snapshot_leaves_the_unindexed_folder_out_of_its_path_checks(repo, monke
     assert [row["path"] for row in sources] == [PROJECT_NOTE]
 
 
-def test_snapshot_leaves_out_another_casing_on_a_disk_that_ignores_case(repo, monkeypatch):
+def test_snapshot_leaves_the_unindexed_folder_out_in_any_casing(repo, monkeypatch):
+    """One commit gives one receipt, whether or not the disk tells the casings apart."""
     put(repo, PROJECT_NOTE, note("Reviewed"))
     commit(repo)
     kept = len(git(repo, "ls-tree", "-rt", "--name-only", "HEAD").splitlines())
     put(repo, "_Unindexed/old.md", note("Imported"))
     commit(repo)
-    alias = repo / "_unindexed"
-    if not alias.exists():
-        alias.symlink_to(repo / "_Unindexed")  # stands in for a disk that ignores case
     monkeypatch.setattr(snapshot, "_MAX_PATHS", kept)
     sources = receipt(repo)["snapshot"]["sources"]
     assert [row["path"] for row in sources] == [PROJECT_NOTE]

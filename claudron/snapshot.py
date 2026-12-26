@@ -25,9 +25,9 @@ from .vault import (
     PERSONAL_HUB,
     SHARED_MARKERS,
     SYSTEM_MARKER,
+    UNINDEXED_DIR,
     _SKIP_NAMES,
     detect,
-    is_unindexed,
     note_tiers,
 )
 
@@ -180,8 +180,9 @@ def _tree(git: _Git, commit: str) -> dict[bytes, _Entry]:
     with closing(git.records(commit)) as stream:
         for record in stream:
             header, separator, name = record.partition(b"\t")
-            # The top-level unindexed folder is left out before it is counted or name-checked.
-            if is_unindexed(git.root, os.fsdecode(name.split(b"/", 1)[0])):
+            # The top-level unindexed folder is left out before it is counted or name-checked,
+            # in any casing: one commit gives one receipt, whatever disk reads it.
+            if name.split(b"/", 1)[0].lower() == os.fsencode(UNINDEXED_DIR):
                 continue
             count += 1
             if count > _MAX_PATHS:

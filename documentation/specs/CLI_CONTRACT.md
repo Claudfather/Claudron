@@ -946,7 +946,8 @@ vendor source; support for unobserved events is not promised by this snippet.
     whichever resolves to it once both notes exist. When neither does (a project
     note wins a name it shares with a shared one, say), or a link would not read
     back as the name, no link is written and `duplicate_of` alone says which
-    note it was.
+    note it was. Nor is one added when a `related` link the caller gave already
+    leads to that note.
     A person note is linked only from another person note.
   - **Provenance rides in frontmatter, not in the body.** `--source-url URL`
     and `--source-type {url,file,inline,session}` (equally, the `source_url` /
@@ -1056,8 +1057,8 @@ and UTF-8 content in the selected files. For a portable render the snapshot
 rejects case or Unicode-normalization path collisions, noncanonical spellings
 of reserved roots and knowledge tier directories, YAML aliases, YAML
 collection nesting beyond 32, and invalid Unicode or shapes in metadata.
-A top-level `_unindexed/` folder is left
-out before the path count and the name checks. Each snapshot admits at most 20,000
+A top-level `_unindexed/` folder, in any
+casing, is left out before the path count and the name checks. Each snapshot admits at most 20,000
 tree paths, 2 MiB per selected file, and 32 MiB of selected content, within
 the command's 30-second Git deadline. Usage errors and unknown revisions
 exit **2**. Unavailable repositories or objects, unsupported formats, and

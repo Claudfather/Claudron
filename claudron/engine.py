@@ -315,13 +315,17 @@ def _tier_label(project: str | None, fleet: str | None, note_type: str = "") -> 
 def _link_name(path: str, entries: list[dict], newcomer: dict) -> str | None:
     """What a ``[[link]]`` must say to reach the note at *path* once *newcomer* is
     indexed beside it: its file name, else its title, else None (a name the new
-    note would win, one a link cannot hold, or a person note: only another person
-    note may name one, so none reaches a shared search through a link)."""
+    note would win, one a link cannot hold, a note a link of its own already
+    reaches, or a person note: only another person note may name one, so none
+    reaches a shared search through a link)."""
     note = next(e for e in entries if e.get("path") == path)
     personal = note.get("tier") == "personal" or note.get("type") == "person"
     if personal and newcomer.get("type") != "person":
         return None
     index = build_resolution_index([*entries, newcomer])
+    given = newcomer["relations"].get("related", [])
+    if any((resolve_target(link, index) or {}).get("path") == path for link in given):
+        return None
     for name in (str(note.get("filename") or ""), str(note.get("title") or "")):
         if wikilink_targets(f"[[{name}]]") != [name]:
             continue
@@ -436,8 +440,7 @@ def capture(
         # A forced twin points back at the note it duplicates.
         if duplicate_of is not None:
             name = _link_name(duplicate_of, index["entries"], entry)
-            given = entry["relations"].get("related", [])
-            if name is not None and name.lower() not in [g.lower() for g in given]:
+            if name is not None:
                 related = [*(relations or {}).get("related", []), f"[[{name}]]"]
                 linked = compose_note(**draft, relations={**(relations or {}), "related": related})
                 linked_entry = index_entry(parse_note(linked)[0], note_body, target, tier, vault.root)
