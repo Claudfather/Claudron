@@ -408,6 +408,18 @@ def render_navigation(vault: "Vault", directory: Path, index: dict,
                            preserved, dropped, carried)
 
 
+def is_derived_navigation(vault: "Vault", directory: Path, entries: list[dict],
+                          text: str) -> bool:
+    """Can the listed entries reproduce this entire file without any carried text?"""
+    if not text.startswith(HEADER + "\n"):
+        return False
+    # Match the renderer's own lines. Parsing Markdown links back out would
+    # lose valid titles containing ']' and filenames containing ')'.
+    lines = {line.lstrip(" ") for line in text.splitlines()}
+    subset = [e for e in entries if _fmt_entry(e, e["description"].strip()) in lines]
+    return text == render_navigation(vault, directory, {"entries": subset}).text
+
+
 def _part_of_children(entries: list[dict]) -> dict[int, list[dict]]:
     """``{id(parent): [children]}`` among one directory's entries, by ``part_of`` (#200 §2).
 

@@ -6,8 +6,8 @@ clone fast-forwards, a diverged one is rebased in a throwaway worktree and
 the live tree moves only once, by `reset --keep`, to the finished tip
 (#158; unconditional since #193). A conflict or a kill is reported by path
 and leaves the live tree byte-identical — no markers, nothing half-checked-
-out — never auto-resolved. Notes that arrive CARRYING markers (committed
-that way elsewhere) are quarantined (excluded from index/lookup/recall —
+out. Only fully derived navigation is regenerated (#181). Notes that arrive
+CARRYING markers are quarantined (excluded from index/lookup/recall —
 detection is stateless, see schema.has_conflict_markers) until resolved.
 
 The quarantine scan is bounded to what the pull actually changed
@@ -174,12 +174,13 @@ def _signal_group(pid: int, sig: int) -> bool:
 
 
 def _run_command(argv: list[str], *, timeout: float | None, text: bool = False,
-                 stderr: int = subprocess.PIPE) -> subprocess.CompletedProcess:
+                 stderr: int = subprocess.PIPE, env: dict | None = None) -> subprocess.CompletedProcess:
     """Supervise the hook's whole Git process group, including filters and hooks."""
     if os.name != "posix" or _sync_deadline.get() is None:
-        return subprocess.run(argv, stdout=subprocess.PIPE, stderr=stderr, text=text, timeout=timeout)
+        return subprocess.run(argv, stdout=subprocess.PIPE, stderr=stderr, text=text,
+                              timeout=timeout, env=env)
 
-    process = subprocess.Popen(argv, start_new_session=True,
+    process = subprocess.Popen(argv, start_new_session=True, env=env,
                                stdout=subprocess.PIPE, stderr=stderr, text=text)
     try:
         # Process creation also spends the shared budget.
@@ -303,6 +304,8 @@ def run_git(root: Path, *args: str, timeout: float | None = None,
         out = _run_command(
             ["git", "-C", str(root), *prefix, *_literal_paths(args)],
             timeout=_remaining(timeout),
+            # Keep the original replay message without opening an editor.
+            env={**os.environ, "GIT_EDITOR": ":"} if args == ("rebase", "--continue") else None,
         )
     except (FileNotFoundError, PermissionError) as exc:
         raise SyncError(f"git is unavailable: {exc}") from exc
@@ -999,6 +1002,120 @@ def _carried_by_opt_in(vault: Vault, entries: list[tuple[str, str, str]],
     return carried, "", unreadable, unlisted
 
 
+def _navigation_for_replay(wt: Path, paths: list[str], t: float, *,
+                           conflicted: bool) -> dict[str, str] | None:
+    """Prove that every version is derived before replacing any of them (#181).
+
+    Capture and navigation can be separate commits. Each stage may therefore
+    list only a subset of the notes now present. Require a pure render of that
+    subset, including the base when present. A header alone would discard
+    carried descriptions, preserved links and other authored prose.
+    """
+    from .knowledge import index_entry
+    from .navigation import is_derived_navigation, render_navigation
+    from .schema import has_conflict_markers
+    from .vault import _SKIP_NAMES, detect, is_within_root, note_tiers, parse_frontmatter
+
+    if not paths or any(Path(p).name != "INDEX.md" for p in paths):
+        return None
+    wt = wt.resolve()
+    vault = detect(wt)
+    if not vault or vault.root != wt:
+        return None
+
+    rendered = {}
+    for rel in paths:
+        path = wt / rel
+        directory = path.parent
+        tier = next((tag for base, tag in note_tiers(vault)
+                     if directory.is_relative_to(base)), None)
+        if not tier or not is_within_root(path, wt) or not path.is_file():
+            return None
+        listing = run_git(wt, "ls-files", "--stage", "-z", "--",
+                          str(Path(rel).parent), timeout=t)
+        if listing.returncode:
+            return None
+        versions = {}
+        entries = []
+        for record in listing.stdout.split("\0"):
+            if not record:
+                continue
+            metadata, name = record.split("\t", 1)
+            mode, oid, stage = metadata.split()
+            md = wt / name
+            if md.parent != directory or md.suffix != ".md":
+                continue
+            if name == rel:
+                if mode != "100644":
+                    return None
+                versions[stage] = oid
+            elif md.name not in _SKIP_NAMES:
+                if stage != "0" or not mode.startswith("100") or not is_within_root(md, wt):
+                    return None
+                text = md.read_text(encoding="utf-8")
+                if has_conflict_markers(text):
+                    return None
+                fm, body = parse_frontmatter(text)
+                entries.append(index_entry(fm, body, md, tier, wt))
+
+        if conflicted:
+            if set(versions) not in ({"2", "3"}, {"1", "2", "3"}):
+                return None  # never decide a deletion
+        elif set(versions) != {"0"}:
+            return None
+        for oid in versions.values():
+            blob = run_git(wt, "cat-file", "blob", oid, timeout=t)
+            if blob.returncode or not is_derived_navigation(vault, directory, entries, blob.stdout):
+                return None
+        rendered[rel] = render_navigation(vault, directory, {"entries": entries}).text
+        if has_conflict_markers(rendered[rel]):
+            return None
+    return rendered
+
+
+def _finish_navigation_replay(wt: Path, t: float) -> list[str] | None:
+    """Continue only pure navigation conflicts. Return unresolved paths on failure."""
+    from .locking import atomic_write_text
+
+    affected: set[str] = set()
+    pending = []
+    try:
+        while True:
+            diff = run_git(wt, "diff", "--name-only", "--diff-filter=U", "-z", timeout=t)
+            pending = [p for p in diff.stdout.split("\0") if p]
+            if diff.returncode or not _navigation_for_replay(wt, pending, t, conflicted=True):
+                return pending
+            # Keep the upstream copy only in this throwaway tree. A later
+            # pick can add more notes or stop on a real conflict.
+            if run_git(wt, "checkout", "--ours", "--", *pending, timeout=t).returncode:
+                return pending
+            if stage_paths(wt, [Path(p) for p in pending], timeout=t).returncode:
+                return pending
+            affected.update(pending)
+            if not run_git(wt, "rebase", "--continue", timeout=t, stdout_is_data=False).returncode:
+                break
+
+        pending = sorted(affected)
+        final = _navigation_for_replay(wt, pending, t, conflicted=False)
+        if not final:
+            return pending
+        changed = []
+        for rel, text in final.items():
+            if (wt / rel).read_text(encoding="utf-8") != text:
+                atomic_write_text(wt / rel, text)
+                changed.append(rel)
+        if changed and not commit_paths(wt, changed, "sync: regenerate navigation", timeout=t).ok:
+            return pending
+        # Verify what Git actually committed before the live checkout can move.
+        for rel, text in final.items():
+            blob = run_git(wt, "cat-file", "blob", f"HEAD:{rel}", timeout=t)
+            if blob.returncode or blob.stdout != text:
+                return pending
+        return None
+    except (OSError, ValueError, TypeError, RecursionError):
+        return pending
+
+
 def _declares_reviewed(text: str) -> bool:
     """True when a note's frontmatter says it is reviewed (maturity verified or canonical)."""
     fm = parse_note(text)[0]
@@ -1150,9 +1267,8 @@ def _integrate_in_worktree(root: Path, t: float) -> tuple[bool, str, list[str]]:
             return False, ("integration killed at the timeout; the live tree was "
                            "never touched — no markers, nothing to repair"), []
 
-        if rebased.returncode != 0:
-            unmerged = [p for p in run_git(wt, "diff", "--name-only", "--diff-filter=U", "-z",
-                                           timeout=t).stdout.split("\0") if p]
+        unmerged = _finish_navigation_replay(wt, t) if rebased.returncode else None
+        if unmerged is not None:
             return False, ("integration conflicted; the live tree was never touched "
                            "(no markers) — resolve on the default branch and re-run: "
                            f"{name_paths(unmerged) or 'unknown paths'}"), unmerged
