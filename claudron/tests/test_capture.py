@@ -10,7 +10,9 @@ from textwrap import dedent
 import pytest
 
 from claudron.cli import main
+from claudron.knowledge import resolve_wikilinks
 from claudron.schema import parse_note
+from claudron.vault import clear_stale_cache, detect
 
 
 def _existing(vault: Path, *, status: str = "current", aliases: str | None = None) -> Path:
@@ -297,10 +299,12 @@ class TestCaptureDedup:
 
     @pytest.mark.parametrize("title, body, matched", [
         ("Retry Strategy", "New angle.", "same title"),
-        ("Backoff Policy", "New angle.", "same alias"),
+        ("Backoff Policy", "New angle.", "your title is one of its aliases"),
         ("Retry: Strategy", "New angle.", "same file name"),
         ("Another Name", "Exponential backoff everywhere.", "same text"),
         ("Retry Strategy", "Exponential backoff everywhere.", "same title and text"),
+        ("Backoff Policy", "Exponential backoff everywhere.",
+         "your title is one of its aliases and the text is the same"),
     ])
     def test_the_reason_says_what_matched(self, vault_dir: Path, capsys, title, body, matched):
         _existing(vault_dir, aliases="Backoff Policy")
@@ -314,7 +318,7 @@ class TestCaptureDedup:
         data = self._data(vault_dir, capsys, "Retry Strategy", "Deliberate twin.", "--force")
         assert data["action"] == "created"
         assert data["duplicate_of"] == "_shared/knowledge/retry-strategy.md"
-        assert "same title" in data["reason"]
+        assert "'Retry Strategy' already covers this: same title (" in data["reason"]
         assert "no live duplicate" not in data["reason"]
 
     def test_a_forced_create_with_no_duplicate_says_so(self, vault_dir: Path, capsys):
@@ -322,6 +326,80 @@ class TestCaptureDedup:
         data = self._data(vault_dir, capsys, "Circuit Breakers", "Trip after 5.", "--force")
         assert data["reason"] == "strict-validated, no live duplicate (forced)"
         assert "duplicate_of" not in data
+        assert "related" not in self._frontmatter(data)
+
+    def _frontmatter(self, data: dict) -> dict:
+        fm, _, err = parse_note(Path(data["path"]).read_text())
+        assert err is None
+        return fm
+
+    def _resolves_to(self, vault: Path, link: str) -> str | None:
+        clear_stale_cache()
+        (hit,) = resolve_wikilinks(link, detect(vault)).values()
+        return hit["path"]
+
+    @pytest.mark.parametrize("title, body", [
+        ("Retry Strategy", "Deliberate twin."),
+        ("Another Name", "Exponential backoff everywhere."),
+    ])
+    def test_a_forced_note_links_the_note_it_duplicates(self, vault_dir: Path, capsys, title, body):
+        _existing(vault_dir)
+        data = self._data(vault_dir, capsys, title, body, "--force")
+        assert self._frontmatter(data)["related"] == ["[[retry-strategy]]"]
+        assert self._resolves_to(vault_dir, "[[retry-strategy]]") == "_shared/knowledge/retry-strategy.md"
+
+    def _in_a_project(self, vault: Path, capsys, title: str, original_title: str = "Retry Strategy") -> dict:
+        """A forced twin in a project tier, which wins a name both notes claim."""
+        original = _existing(vault)
+        original.write_text(original.read_text().replace("Retry Strategy", original_title), encoding="utf-8")
+        (vault / "projects" / "demo").mkdir()
+        return self._data(vault, capsys, title, "Exponential backoff everywhere.", "--force", "--project", "demo")
+
+    def test_the_link_is_by_title_when_the_file_name_would_reach_the_new_note(self, vault_dir: Path, capsys):
+        data = self._in_a_project(vault_dir, capsys, "Retry: Strategy")
+        assert self._frontmatter(data)["related"] == ["[[Retry Strategy]]"]
+        assert self._resolves_to(vault_dir, "[[Retry Strategy]]") == "_shared/knowledge/retry-strategy.md"
+
+    @pytest.mark.parametrize("title, original_title", [
+        ("Retry Strategy", "Retry Strategy"),  # both names reach the new note
+        ("Retry: Strategy", "Retry [old]"),  # a link cannot carry this title
+        ("Retry: Strategy", "Retry \U0001f600"),  # nor would this one read back as written
+    ])
+    def test_no_link_when_none_would_reach_the_original(self, vault_dir: Path, capsys, title, original_title):
+        data = self._in_a_project(vault_dir, capsys, title, original_title)
+        assert data["duplicate_of"] == "_shared/knowledge/retry-strategy.md"
+        assert "related" not in self._frontmatter(data)
+
+    @pytest.mark.parametrize("extra, linked", [
+        ([], False),
+        (["--type", "person", "--asserted-by", "user"], True),
+    ])
+    def test_only_a_person_note_links_a_person_note(self, vault_dir: Path, capsys, extra, linked):
+        person = vault_dir / "_personal" / "person" / "jane-doe.md"
+        person.parent.mkdir(parents=True)
+        person.write_text(
+            "---\ntitle: Jane Doe\ntype: person\nstatus: current\nowner: jane\n"
+            "created: 2026-06-01\nupdated: 2026-06-10\n---\n\n# Jane Doe\n\nPrefers short replies.\n"
+        )
+        data = self._data(vault_dir, capsys, "Reply Style", "Prefers short replies.", "--force", *extra)
+        assert data["duplicate_of"] == "_personal/person/jane-doe.md"  # the caller is told either way
+        assert self._frontmatter(data).get("related", []) == (["[[jane-doe]]"] if linked else [])
+
+    @pytest.mark.parametrize("given, written", [
+        (["[[auth-patterns]]"], ["[[auth-patterns]]", "[[retry-strategy]]"]),
+        (["[[Retry-Strategy|the old one]]"], ["[[Retry-Strategy|the old one]]"]),
+    ])
+    def test_the_link_joins_the_callers_own_and_is_not_doubled(
+        self, vault_dir: Path, capsys, monkeypatch, given, written
+    ):
+        _existing(vault_dir)
+        finding = {"type": "knowledge", "title": "Retry Strategy", "body": "Twin.", "owner": "b",
+                   "relations": {"related": given, "part_of": ["[[Resilience]]"]}}
+        monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps(finding)))
+        assert main(["--vault", str(vault_dir), "capture", "--stdin", "--force", "--json"]) == 0
+        fm = self._frontmatter(json.loads(capsys.readouterr().out)["data"])
+        assert fm["related"] == written
+        assert fm["part_of"] == ["[[Resilience]]"]
 
 
 class TestCaptureUpdate:
