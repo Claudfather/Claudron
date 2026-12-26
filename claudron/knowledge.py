@@ -34,7 +34,9 @@ from .vault import (
     SHARED_SUBDIRS,
     Vault,
     _child_dirs,
-    index_is_stale,
+    _scan_vault,
+    index_files,
+    index_stamp,
     iter_markdown_files,
     note_tiers,
     parse_frontmatter,
@@ -130,11 +132,8 @@ def _stamp(fm: dict) -> str:
 
 
 def _parse_doc(path: Path, tier: str) -> KnowledgeDoc | None:
-    try:
-        text = path.read_text(encoding="utf-8")
-    except OSError:
-        return None
-    if has_conflict_markers(text):
+    text = _read_note(path)
+    if text is None or has_conflict_markers(text):
         return None  # quarantined until a human resolves (stateless)
     fm, body = parse_frontmatter(text)
     title = fm.get("title") or _derive_title(path.stem)
@@ -254,9 +253,23 @@ def note_sections(body: str) -> list[str]:
     return [name for _, name in section_headings(body.splitlines())]
 
 
+def record_index_write(index: dict, entry: dict, path: Path, text: str) -> None:
+    """Apply a single successful write using the rebuild's quarantine rule."""
+    rel = entry["path"]
+    stamp = index_stamp(path)
+    index["entries"] = [e for e in index["entries"] if e["path"] != rel]
+    if has_conflict_markers(text):
+        index["quarantined"][rel] = stamp
+    else:
+        index["quarantined"].pop(rel, None)
+        entry["stat"] = stamp
+        index["entries"].append(entry)
+
+
 def write_index(vault: "Vault", index: dict) -> None:
     """Persist the index. Write failures warn, never raise — the index is
     a disposable mirror; the vault stays the source of truth."""
+    index["entries"].sort(key=lambda entry: entry["path"])
     index_dir = vault.root / ".claudron"
     try:
         index_dir.mkdir(exist_ok=True)
@@ -273,39 +286,77 @@ def write_index(vault: "Vault", index: dict) -> None:
 
 
 def ensure_index(vault: "Vault") -> dict:
-    """A fresh index: loaded when current, rebuilt when stale/missing.
-    The one home of the freshness policy (lookup and the write engine
-    both go through it)."""
+    """Use a current cache or refresh changed rows under the writer lock."""
+    current = load_index(vault)
+    if current is not None:
+        return current
+    return refresh_index(vault)
+
+
+def refresh_index(vault: Vault) -> dict:
+    """Refresh a known-stale index, reusing matching rows."""
     try:
-        return load_index(vault) or build_index(vault)
+        with vault_write_lock(vault):
+            # A capture may have landed while we waited. Re-read both sources.
+            index = _refresh_index(vault, _read_index_raw(vault))
+            write_index(vault, index)
+            return index
     except VaultLockTimeout:
-        # Only a lock holder may replace or prune the shared index. A bounded
-        # reader can still search the local files without writing the cache.
-        return _index_from_tree(vault)
+        # A bounded reader may search the current files but cannot publish.
+        return _refresh_index(vault, _read_index_raw(vault))
+
+
+def _read_note(md: Path) -> str | None:
+    try:
+        return md.read_text(encoding="utf-8")
+    except (OSError, UnicodeError):
+        return None
 
 
 def _iter_indexable(vault: "Vault"):
-    """Yield ``(path, tier, text)`` for every note that belongs in the index —
-    readable and not quarantined. The single walk :func:`build_index` and
-    :func:`index_divergence` share, so "what is indexed" cannot drift between
-    the builder and the drift-detector."""
-    for base, tier in note_tiers(vault):
+    """Readable notes outside quarantine, for divergence and doctor."""
+    for base, tier in note_tiers(_scan_vault(vault.root)):
         for md in iter_markdown_files(base):
-            try:
-                text = md.read_text(encoding="utf-8")
-            except OSError:
+            text = _read_note(md)
+            if text is not None and not has_conflict_markers(text):
+                yield md, tier, text
+
+
+def _refresh_index(vault: Vault, cached: dict | None) -> dict:
+    """Iterate the live tree, so deleted rows cannot survive a refresh.
+
+    A move needs a new entry even for identical bytes: tier, filename,
+    default title and slug can all depend on the new location.
+    """
+    old = {e["path"]: e for e in cached["entries"]} if cached else {}
+    conflicts = cached.get("quarantined", {}) if cached else {}
+    quarantine = {}
+    entries = []
+    for path, (tier, stamp) in sorted(index_files(vault).items()):
+        entry = old.get(path)
+        if stamp is not None:
+            if entry and entry["tier"] == tier and entry.get("stat") == stamp:
+                entries.append(entry)
                 continue
-            if has_conflict_markers(text):
-                continue  # quarantined (see _parse_doc)
-            yield md, tier, text
-
-
-def _index_from_tree(vault: "Vault") -> dict:
-    entries: list[dict] = []
-    for md, tier, text in _iter_indexable(vault):
+            if conflicts.get(path) == stamp:
+                quarantine[path] = stamp
+                continue
+        md = vault.root / path
+        text = _read_note(md)
+        if text is None:
+            continue  # no row or stamp: retry on the next check
+        if has_conflict_markers(text):
+            quarantine[path] = stamp
+            continue
         fm, body = parse_frontmatter(text)
-        entries.append(index_entry(fm, body, md, tier, vault.root))
-    return {"schema_version": SCHEMA_VERSION, "entries": entries}
+        entry = index_entry(fm, body, md, tier, vault.root)
+        entry["stat"] = stamp
+        entries.append(entry)
+    return {"schema_version": SCHEMA_VERSION, "entries": entries, "quarantined": quarantine}
+
+
+def _index_from_tree(vault: Vault) -> dict:
+    return _refresh_index(vault, None)
 
 
 def build_index(vault: "Vault") -> dict:
@@ -323,61 +374,43 @@ def build_index(vault: "Vault") -> dict:
         return index
 
 
-def _read_index_raw(vault: "Vault") -> dict | None:
-    """The index.json decode both :func:`load_index` and :func:`index_divergence`
-    share — read, parse, shape-check, schema-version-check. Returns ``None`` on
-    missing/corrupt/stale-schema (no pruning; that is load_index's job). One home
-    so the two callers can't drift on the decode."""
-    index_path = vault.root / ".claudron" / "index.json"
-    if not index_path.is_file():
-        return None
+def _read_index_raw(vault: Vault, index_path: Path | None = None) -> dict | None:
+    """Decode the disposable cache without hiding drift from status."""
+    index_path = index_path or vault.root / ".claudron/index.json"
     try:
-        data = json.loads(index_path.read_text())
-    except (json.JSONDecodeError, OSError):
+        data = json.loads(index_path.read_text(encoding="utf-8"))
+    except (ValueError, OSError):
         return None
-    if not (isinstance(data, dict) and "entries" in data):
+    if not isinstance(data, dict) or data.get("schema_version") != SCHEMA_VERSION:
         return None
-    if data.get("schema_version") != SCHEMA_VERSION:
-        return None  # stale schema — trigger rebuild
+    entries = data.get("entries")
+    if not isinstance(entries, list) or not isinstance(data.get("quarantined"), dict):
+        return None
+    if not all(isinstance(e, dict) and isinstance(e.get("path"), str)
+               and isinstance(e.get("tier"), str) and "title" in e and "stat" in e for e in entries):
+        return None
+    return data
+
+
+def _fresh_index(vault: Vault, index_path: Path | None = None) -> dict | None:
+    data = _read_index_raw(vault, index_path)
+    if data is None:
+        return None
+    files = index_files(vault)
+    for entry in data["entries"]:
+        if entry["stat"] is None or files.pop(entry["path"], None) != (entry["tier"], entry["stat"]):
+            return None
+    # Only marker-bearing notes have no row. A read error must be retried.
+    if any(stamp is None for _, stamp in files.values()):
+        return None
+    if {path: stamp for path, (_, stamp) in files.items()} != data["quarantined"]:
+        return None
     return data
 
 
 def load_index(vault: Vault) -> dict | None:
-    """Load index if it exists and is fresh. Returns None if stale or missing.
-
-    Prunes ghost entries — index rows whose note has since been deleted from
-    disk — before returning, rewriting the index when it does. mtime-forward
-    staleness cannot see a deletion (a removed file leaves nothing newer), so
-    without this a deleted note would linger in dedup and lookup until the
-    next full rebuild."""
-    index_path = vault.root / ".claudron" / "index.json"
-    if not index_path.is_file():
-        return None
-    if index_is_stale(vault, index_path):
-        return None
-    data = _read_index_raw(vault)
-    if data is None:
-        return None
-    entries = data["entries"]
-    live = [e for e in entries if (vault.root / e.get("path", "")).exists()]
-    if len(live) == len(entries):
-        return data
-    # Ghosts to drop — but a concurrent capture may have appended between our
-    # read and now. Re-read under the write-lock and prune THAT, so we never
-    # clobber the appended entry with our stale snapshot.
-    try:
-        with vault_write_lock(vault):
-            fresh = _read_index_raw(vault)
-            if fresh is None:
-                return data
-            fresh["entries"] = [
-                e for e in fresh["entries"] if (vault.root / e.get("path", "")).exists()
-            ]
-            write_index(vault, fresh)
-            return fresh
-    except VaultLockTimeout:
-        # A bounded reader already has the live rows. Leave pruning to a writer.
-        return {**data, "entries": live}
+    """Return a current cache. Missing, changed or deleted paths require refresh."""
+    return _fresh_index(vault)
 
 
 def index_divergence(vault: "Vault", *, quarantined: set[str] | None = None) -> dict:
@@ -391,8 +424,8 @@ def index_divergence(vault: "Vault", *, quarantined: set[str] | None = None) -> 
     a stale/garbage index with no error. Surfaced by ``claudron status`` and read
     by the G1 gate; zero on a fresh index.
 
-    Reads ``index.json`` raw (not through :func:`load_index`, which auto-prunes
-    ghosts and hides staleness). ``quarantined`` (vault-relative conflicted
+    Reads ``index.json`` raw (not through :func:`load_index`, which rejects
+    stale rows). ``quarantined`` (vault-relative conflicted
     paths) lets a caller that already scanned for markers — ``status`` — pass its
     set so the on-disk walk stays stat-only instead of re-reading every note
     body; omitted, we read bodies via :func:`_iter_indexable` to exclude
@@ -410,7 +443,7 @@ def index_divergence(vault: "Vault", *, quarantined: set[str] | None = None) -> 
         skip = set(quarantined)
         on_disk = {
             rel
-            for base, _tier in note_tiers(vault)
+            for base, _tier in note_tiers(_scan_vault(vault.root))
             for md in iter_markdown_files(base)
             if (rel := str(md.relative_to(vault.root))) not in skip
         }

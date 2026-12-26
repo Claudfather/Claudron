@@ -134,7 +134,7 @@ def scaffold_shared_tree(base: Path, *, exist_ok: bool = False) -> None:
 # uses STALENESS_DONE (imported above); lookup exclusion uses the distinct
 # LOOKUP_EXCLUDED — ratified is done-not-hidden, so the sets differ.
 
-SCHEMA_VERSION = 8  # bump when index.json entry shape OR what is indexed changes (mismatch forces rebuild)
+SCHEMA_VERSION = 9  # bump when index.json entry shape OR what is indexed changes (mismatch forces rebuild)
 
 # CONVENTIONS.md is the always-loaded layer (injected, not retrieved) —
 # never indexed/searched as a note; validate budget-checks it separately
@@ -840,34 +840,30 @@ def _quick_fm(text: str) -> dict | None:
     return fm or None
 
 
-_stale_cache: dict[tuple[str, float], bool] = {}
-
-
 def clear_stale_cache() -> None:
-    """Clear the stale-check cache (used by tests)."""
-    _stale_cache.clear()
+    """Compatibility no-op. An unchanged index says nothing about external edits."""
+
+
+def index_stamp(path: Path) -> list[int] | None:
+    """JSON-native signature. ctime catches same-size edits with restored mtimes."""
+    try:
+        stat = path.stat()
+    except OSError:
+        return None  # never reuse a row whose file could not be checked
+    return [stat.st_mtime_ns, stat.st_size, stat.st_ctime_ns]
+
+
+def index_files(vault: Vault) -> dict[str, tuple[str, list[int] | None]]:
+    """Rediscover tiers too: a long-lived caller can gain a project after detect()."""
+    return {
+        str(md.relative_to(vault.root)): (tier, index_stamp(md))
+        for base, tier in note_tiers(_scan_vault(vault.root))
+        for md in iter_markdown_files(base)
+    }
 
 
 def index_is_stale(vault: Vault, index_path: Path) -> bool:
-    """True if any indexed-tier note is newer than the index.
+    """Compare the cached rows with today's indexable paths and signatures."""
+    from .knowledge import _fresh_index
 
-    Walks only :func:`note_tiers` — the same scope ``build_index`` indexes —
-    never a bare ``root.rglob``, which would sweep in a fleet's
-    ``runtime``/``library``/``voices`` overlay content and hold the index
-    perpetually 'stale' against thousands of files it never indexes anyway.
-
-    Caches the result per (path, index_mtime) so repeated lookups in the
-    same process skip the stat walk.
-    """
-    index_mtime = index_path.stat().st_mtime
-    cache_key = (str(index_path), index_mtime)
-    cached = _stale_cache.get(cache_key)
-    if cached is not None:
-        return cached
-    for base, _tier in note_tiers(vault):
-        for md in iter_markdown_files(base):
-            if md.stat().st_mtime > index_mtime:
-                _stale_cache[cache_key] = True
-                return True
-    _stale_cache[cache_key] = False
-    return False
+    return _fresh_index(vault, index_path) is None
