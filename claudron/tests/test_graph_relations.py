@@ -7,9 +7,11 @@ from pathlib import Path
 
 import pytest
 
+from claudron import knowledge
 from claudron.cli import main
 from claudron.graph import build_graph
-from claudron.knowledge import _relation_targets, build_index, link_report, related
+from claudron.knowledge import _relation_targets, build_index, ensure_index, link_report, related
+from claudron.navigation import render_navigation
 from claudron.vault import detect
 
 K = "_shared/knowledge/"
@@ -55,10 +57,39 @@ class TestRelationTargets:
         [entry] = build_index(detect(v))["entries"]
         assert entry["relations"]["depends_on"] in (["One"], ["One", "Two"])
 
+    def test_an_unquoted_list_draws_the_index_tree(self, tmp_path: Path):
+        v = _vault(tmp_path)
+        _note(v, K + "a.md", "Alpha")
+        _note(v, K + "b.md", "Beta", "part_of:\n  - [[Alpha]]")
+        vault = detect(v)
+        text = render_navigation(vault, v / "_shared" / "knowledge", ensure_index(vault)).text
+        lines = [ln for ln in text.splitlines() if "](" in ln]
+        assert lines[0].startswith("- [Alpha]") and lines[1].startswith("  - [Beta]")
+
     def test_a_list_that_holds_itself_ends(self):
         endless: list = []
         endless.append(endless)
         assert _relation_targets(endless) == []
+
+
+class TestOldIndex:
+    def test_an_index_written_with_9_is_rebuilt_once_and_reads_right(self, tmp_path: Path, monkeypatch):
+        v = _vault(tmp_path)
+        _note(v, K + "a.md", "A", "depends_on:\n  - [[B]]")
+        build_index(detect(v))
+        path = v / ".claudron" / "index.json"
+        old = json.loads(path.read_text())
+        old["schema_version"] = 9
+        old["entries"][0]["relations"] = {"depends_on": ["['B']"]}  # as format 9 stored it
+        path.write_text(json.dumps(old))
+
+        read: list = []
+        entry_of = knowledge.index_entry
+        monkeypatch.setattr(knowledge, "index_entry", lambda *args: read.append(args) or entry_of(*args))
+        [entry] = ensure_index(detect(v))["entries"]
+        assert entry["relations"]["depends_on"] == ["B"]
+        ensure_index(detect(v))
+        assert len(read) == 1  # the one note was read for the rebuild and not again
 
 
 class TestRelated:
