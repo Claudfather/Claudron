@@ -50,6 +50,8 @@ def test_recall_floors(reference_vault, capsys):
     fails CI. Baseline (2026-07): overall ~95%, literal 100%, paraphrase 90%."""
     result = run_eval(detect(reference_vault))
     print("\n" + format_report(result))  # visible with -s / on failure
+    assert result.precision >= 0.75
+    assert result.abstained == result.off_topic == 5
     assert result.total >= 15  # the seed didn't shrink to meaninglessness
     # literal (exact title/tag/body words) must ALL hit — a literal miss is a
     # ranking bug, not a retrieval limitation. At the current seed size this is a

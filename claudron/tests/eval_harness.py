@@ -21,6 +21,7 @@ from pathlib import Path
 
 from ..knowledge import lookup
 from ..vault import Vault
+from ..session import RECALL_ABSTENTION_FLOOR
 
 SEED_PATH = Path(__file__).parent / "eval" / "queries.json"
 
@@ -31,6 +32,16 @@ class EvalResult:
     hits: int  # expected note in top-k
     by_kind: dict[str, list[int]]  # kind -> [hits, total]
     misses: list[dict]  # the queries that missed, for inspection
+
+    accepted: int
+    correct: int
+    off_topic: int
+    abstained: int
+
+    @property
+    def precision(self) -> float:
+        """Single-target precision among top-k results clearing the recall floor."""
+        return self.correct / self.accepted if self.accepted else 0.0
 
     @property
     def recall(self) -> float:
@@ -51,10 +62,14 @@ def run_eval(vault: Vault, seed: dict | None = None) -> EvalResult:
     k = int(seed.get("k", 5))
     by_kind: dict[str, list[int]] = {}
     misses: list[dict] = []
-    hits = 0
+    hits = accepted = correct = 0
     for q in seed["queries"]:
         results = lookup(q["query"], vault, limit=k)
         got = [str(r.doc.source_path.relative_to(vault.root)) for r in results]
+        for path, result in zip(got, results):
+            if result.score >= RECALL_ABSTENTION_FLOOR:
+                accepted += 1
+                correct += path == q["expects"]
         hit = q["expects"] in got
         hits += int(hit)
         kind = q.get("kind", "literal")
@@ -64,7 +79,13 @@ def run_eval(vault: Vault, seed: dict | None = None) -> EvalResult:
         if not hit:
             misses.append({"query": q["query"], "kind": kind,
                            "expects": q["expects"], "got": got})
+    negatives = seed.get("off_topic", [])
+    abstained = sum(
+        all(r.score < RECALL_ABSTENTION_FLOOR for r in lookup(query, vault, limit=k))
+        for query in negatives
+    )
     return EvalResult(
+        accepted=accepted, correct=correct, off_topic=len(negatives), abstained=abstained,
         total=len(seed["queries"]), hits=hits, by_kind=by_kind, misses=misses
     )
 
@@ -73,6 +94,8 @@ def format_report(result: EvalResult) -> str:
     lines = [
         f"retrieval eval: recall@k = {result.recall:.0%} "
         f"({result.hits}/{result.total})",
+        f"  precision above floor = {result.precision:.0%} ({result.correct}/{result.accepted})",
+        f"  off-topic abstentions = {result.abstained}/{result.off_topic}",
     ]
     for kind in sorted(result.by_kind):
         h, t = result.by_kind[kind]
