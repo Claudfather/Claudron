@@ -309,6 +309,8 @@ def run_git(root: Path, *args: str, timeout: float | None = None,
     prefix: list[str] = []
     if args and args[0] in _WRITES_COMMITS and not _has_git_identity(root):
         prefix = list(_FALLBACK_IDENTITY)
+    if args[:2] == ("worktree", "add"):
+        prefix.extend(("-c", "core.logAllRefUpdates=true"))
     if args and args[0] == "rebase":
         # A user's rebase.updateRefs=true would move other local branches
         # pointing at commits replayed even in a detached worktree.
@@ -1438,16 +1440,24 @@ def _integrate_in_worktree(root: Path, t: float, authorized: str,
                            "(no markers) — resolve on the default branch and re-run: "
                            f"{name_paths(unmerged) or 'unknown paths'}"), unmerged
 
-        # A successful rebase can be followed immediately by an operator
-        # checkout or commit. Only accept Git's own replay record for this run.
+        # An operator commit between picks can be an ancestor of a genuine
+        # final pick. Check the complete history before accepting the immutable
+        # result, with the detached tip locked against further changes.
         observed = run_git(wt, "rev-parse", "HEAD", timeout=t).stdout.strip()
-        last = run_git(wt, "reflog", "show", "-1", "--format=%H%x00%gs",
-                       "HEAD", timeout=t, stdout_is_data=False)
-        if (not observed or last.returncode
-                or not last.stdout.startswith(f"{observed}\0{wt.name} (")
-                or run_git(wt, "merge-base", "--is-ancestor", up, observed, timeout=t).returncode):
-            return False, "could not verify the replay tip; inspect the integration worktree", []
-        tip = observed
+        admin = _git_dir(wt, t)
+        failure = "could not verify the replay tip; inspect the integration worktree"
+        try:
+            intact = os.path.samestat(reserved, wt.lstat())
+        except OSError:
+            intact = False
+        if not intact or admin is None or not re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", observed):
+            return False, failure, []
+        with _ref_transaction(admin, f"verify HEAD {observed}", t) as guard:
+            if (guard is None or run_git(admin, "symbolic-ref", "-q", "HEAD", timeout=t).returncode != 1
+                    or not _owned_history(admin, wt, start, observed, t)
+                    or run_git(root, "merge-base", "--is-ancestor", up, observed, timeout=t).returncode):
+                return False, failure, []
+            tip = observed
 
         error = _advance_live(root, start, branch, tip, t)
         return not error, error, []
