@@ -1052,27 +1052,66 @@ def _forget_missing(root: Path, wt: Path, tip: str, t: float) -> None:
             continue
         with _ref_transaction(admin, f"verify HEAD {tip}", t) as txn:
             if txn is not None and (admin / "HEAD").read_text().strip() == tip:
-                _unregister_missing(root, wt, t)
+                _unregister_missing(admin, wt, tip, _INTEGRATION_OWNER + tip)
         return
 
 
-def _unregister_missing(root: Path, wt: Path, t: float) -> None:
-    if run_git(root, "worktree", "unlock", str(wt), timeout=t).returncode:
+def _unregister_missing(admin: Path, wt: Path, tip: str, owner: str) -> None:
+    """Retire only verified Git metadata. Never recursively remove a checkout.
+
+    A directory can reappear after any absence check. Move the registration
+    aside under its HEAD lock, then restore it if the checkout has returned.
+    Unknown administrative files are never deleted.
+    """
+    def owned(record: Path) -> bool:
+        return ((record / "gitdir").read_bytes().rstrip(b"\n") == os.fsencode(wt / ".git")
+                and (record / "HEAD").read_bytes().strip() == tip.encode()
+                and (record / "locked").read_bytes().strip() == owner.encode())
+
+    if not owned(admin):
         return
     try:
         wt.lstat()
+        return
     except FileNotFoundError:
-        run_git(root, "worktree", "remove", str(wt), timeout=t)
+        pass
+    retired = Path(tempfile.mkdtemp(prefix="claudron-retired-", dir=admin.parent.parent))
+    record = retired / "registration"
+    try:
+        admin.rename(record)
+        confirmed = False
+        try:
+            try:
+                wt.lstat()
+            except FileNotFoundError:
+                confirmed = owned(record)
+        finally:
+            if not confirmed:
+                record.rename(admin)
+        if confirmed:
+            for name in ("HEAD", "HEAD.lock", "ORIG_HEAD", "index", "gitdir", "commondir",
+                         "locked", "COMMIT_EDITMSG", "AUTO_MERGE", "REBASE_HEAD"):
+                (record / name).unlink(missing_ok=True)
+            logs = record / "logs"
+            if logs.is_dir() and not logs.is_symlink():
+                (logs / "HEAD").unlink(missing_ok=True)
+                logs.rmdir()
+            record.rmdir()
+    finally:
+        retired.rmdir()
 
 
-def _retire_clean(root: Path, wt: Path, tip: str, t: float) -> None:
+def _retire_clean(root: Path, wt: Path, tip: str, start: str, t: float) -> None:
     """Remove tracked files only. Git's recursive removal also deletes ignored files."""
     link = wt / ".git"
     if not stat.S_ISREG(link.lstat().st_mode):
         return
     data = link.read_bytes()
     admin = _git_dir(wt, t)
-    if (admin is None or data != b"gitdir: " + os.fsencode(admin) + b"\n"
+    common = run_git(root, "rev-parse", "--git-common-dir", timeout=t)
+    if (admin is None or admin.is_symlink() or common.returncode
+            or admin.parent != root / common.stdout.removesuffix("\n") / "worktrees"
+            or data != b"gitdir: " + os.fsencode(admin) + b"\n"
             or (admin / "gitdir").read_bytes().rstrip(b"\n") != os.fsencode(link)):
         return
     with _ref_transaction(wt, f"verify HEAD {tip}", t) as txn:
@@ -1093,7 +1132,7 @@ def _retire_clean(root: Path, wt: Path, tip: str, t: float) -> None:
             with link.open("xb") as restore:
                 restore.write(data)
             return
-        _unregister_missing(root, wt, t)
+        _unregister_missing(admin, wt, tip, _INTEGRATION_OWNER + start)
 
 
 def _reap_integrations(root: Path, t: float, *, current: Path | None = None,
@@ -1145,7 +1184,7 @@ def _reap_integrations(root: Path, t: float, *, current: Path | None = None,
                                "HEAD", timeout=t, stdout_is_data=False)
                 if last.returncode or not last.stdout.startswith(f"{tip}\0{wt.name} (pick):"):
                     continue
-            _retire_clean(root, wt, tip, t)
+            _retire_clean(root, wt, tip, start, t)
     except (SyncError, OSError):
         pass  # Cleanup must never mask an integration failure.
 
@@ -1259,7 +1298,25 @@ def _advance_live(root: Path, start: str, branch: str, tip: str, t: float) -> st
             lock.unlink(missing_ok=True)
 
 
-def _integrate_in_worktree(root: Path, t: float, authorized: str) -> tuple[bool, str, list[str]]:
+def _upstream(root: Path, authorized: str, t: float) -> tuple[str, str, str] | None:
+    """Read tracking and fetch refs from the branch that passed the gate."""
+    fmt = "%(upstream)%00%(upstream:remotename)%00%(upstream:remoteref)"
+    out = run_git(root, "for-each-ref", f"--format={fmt}", authorized, timeout=t)
+    if out.returncode:
+        raise SyncError("could not read the authorized branch's upstream")
+    if not out.stdout or out.stdout == "\0\0\n":
+        return None
+    parts = out.stdout.removesuffix("\n").split("\0")
+    if len(parts) != 3:
+        raise SyncError("ambiguous tracking information for the authorized branch")
+    ref, remote, target = parts
+    if not ref or not remote or not target.startswith("refs/heads/"):
+        raise SyncError("could not resolve the upstream branch and remote")
+    return ref, remote, target.removeprefix("refs/heads/")
+
+
+def _integrate_in_worktree(root: Path, t: float, authorized: str,
+                            upstream: tuple[str, str, str]) -> tuple[bool, str, list[str]]:
     """Integrate the upstream WITHOUT ever rebasing the live tree (#158 phase 1).
 
     Returns ``(ok, detail, unmerged_paths)``.
@@ -1282,14 +1339,7 @@ def _integrate_in_worktree(root: Path, t: float, authorized: str) -> tuple[bool,
     if not start:
         return False, "could not resolve the live branch and HEAD", []
 
-    upstream = run_git(root, "rev-parse", "--abbrev-ref", "@{upstream}", timeout=t)
-    if upstream.returncode != 0 or not upstream.stdout.strip():
-        return True, "pull skipped: this branch has no upstream to rebase onto", []
-    ref = upstream.stdout.strip()
-    remote, _, rbranch = ref.partition("/")
-    if not remote or not rbranch:
-        return False, f"cannot read the upstream as <remote>/<branch> (got '{ref}')", []
-
+    ref, remote, rbranch = upstream
     fetched = run_git(root, "fetch", remote, rbranch, timeout=t)
     if fetched.returncode != 0:
         said = (fetched.stderr or fetched.stdout).strip()[:200]
@@ -1573,11 +1623,8 @@ def sync(
             # local file the incoming change touches and names the file.
             # Stopping here instead would stop every pull on a clone for as long
             # as one file written outside the door stays there.
-            upstream = run_git(
-                root, "rev-parse", "--abbrev-ref", "--symbolic-full-name",
-                "@{upstream}", timeout=t,
-            )
-            if upstream.returncode != 0:
+            upstream = _upstream(root, authorized, t)
+            if upstream is None:
                 # A branch that has never been pushed has nothing to rebase
                 # onto. This is the ordinary first-push case, so the PUSH below
                 # still runs — only the pull is skipped. The old `origin HEAD`
@@ -1596,7 +1643,7 @@ def sync(
                 # leaves the live tree byte-identical: no markers, no
                 # half-rewritten files.
                 try:
-                    ok, detail_txt, unmerged = _integrate_in_worktree(root, t, authorized)
+                    ok, detail_txt, unmerged = _integrate_in_worktree(root, t, authorized, upstream)
                 except SyncTimeout as exc:
                     # A timeout OUTSIDE the worktree rebase (fetch, the plain
                     # fast-forward, the final checkout) is still a reported result,
@@ -1785,21 +1832,10 @@ def pull_ff_only(vault: Vault, *, timeout: float | None = None) -> SyncResult:
         if not start or live_branch != authorized:
             result.detail = "HEAD changed during integration"
             return result
-        upstream = run_git(root, "rev-parse", "--abbrev-ref", "@{upstream}", timeout=t)
-        if upstream.returncode != 0 or not upstream.stdout.strip():
-            # No tracking branch is a legitimate local-only vault, not a fault:
-            # there is nothing to fast-forward onto and nothing to report.
-            result.detail = ""
+        upstream = _upstream(root, authorized, t)
+        if upstream is None:
             return result
-        ref = upstream.stdout.strip()
-        remote, _, branch = ref.partition("/")
-        if not remote or not branch:
-            result.detail = (
-                f"refusing to pull: cannot read the upstream as <remote>/<branch> "
-                f"(got '{ref}')"
-            )
-            return result
-
+        ref, remote, branch = upstream
         fetched = run_git(root, "fetch", remote, branch, timeout=t)
         if fetched.returncode != 0:
             result.detail = (

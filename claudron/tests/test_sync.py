@@ -2251,20 +2251,21 @@ class TestTheLiveTreeOnlyFastForwards:
              sync_mod._INTEGRATION_OWNER + tip, str(wt), tip)
         hidden = b.parent / "relocated"
         wt.rename(hidden)
-        real = sync_mod.run_git
+        rename = Path.rename
         attempts = []
+        (hidden / "operator.bak").write_text("keep this ignored file")
 
-        def restore(root, *args, **kw):
-            result = real(root, *args, **kw)
-            if args[:2] == ("worktree", "unlock"):
-                hidden.rename(wt)
-                attempts.append(real(wt, "-c", "user.name=t", "-c", "user.email=t@t",
-                                     "commit", "--allow-empty", "-m", "operator", timeout=5))
-            return result
+        def restore(path, target):
+            if path.name.endswith("integrate-restored") and path.parent.name == "worktrees":
+                rename(hidden, wt)
+                attempts.append(sync_mod.run_git(wt, "-c", "user.name=t", "-c", "user.email=t@t",
+                                                  "commit", "--allow-empty", "-m", "operator", timeout=5))
+            return rename(path, target)
 
-        monkeypatch.setattr(sync_mod, "run_git", restore)
+        monkeypatch.setattr(Path, "rename", restore)
         assert sync(detect(b), pull=False, push=False).ok
         assert len(attempts) == 1 and "lock" in attempts[0].stderr
+        assert (wt / "operator.bak").read_text() == "keep this ignored file"
         assert wt.is_dir() and _git(wt, "rev-parse", "HEAD").stdout.strip() == tip
         _git(wt, "commit", "--allow-empty", "-m", "operator after cleanup")
         assert sync(detect(b), pull=False, push=False).ok
@@ -2311,6 +2312,36 @@ class TestTheLiveTreeOnlyFastForwards:
         assert retry.ok and not retry.committed
         assert _git(b, "show", f"HEAD:{rel}").stdout == "incoming\n"
         assert not _git(b, "status", "--porcelain").stdout
+
+    @pytest.mark.parametrize("ff_only", [False, True])
+    def test_switch_back_cannot_substitute_another_upstream(self, synced_pair, monkeypatch, ff_only):
+        a, b = synced_pair
+        _git(a, "commit", "--allow-empty", "-m", "operator upstream")
+        _git(a, "push", "origin", "HEAD:refs/heads/other")
+        _git(b, "fetch", "origin", "other")
+        _git(b, "branch", "operator")
+        _git(b, "branch", "--set-upstream-to=origin/other", "operator")
+        before = _git(b, "rev-parse", "main").stdout
+        real = sync_mod.run_git
+        switched = False
+
+        def swap(root, *args, **kw):
+            nonlocal switched
+            if not switched and any("%(upstream)" in arg for arg in args):
+                _git(b, "switch", "operator")
+                switched = True
+                result = real(root, *args, **kw)
+                _git(b, "switch", "main")
+                return result
+            return real(root, *args, **kw)
+
+        monkeypatch.setattr(sync_mod, "run_git", swap)
+        result = pull_ff_only(detect(b)) if ff_only else sync(detect(b))
+        assert switched
+        assert _git(b, "rev-parse", "main").stdout == before
+        assert _git(b, "rev-parse", "origin/main").stdout == before
+        assert _git(b, "symbolic-ref", "--short", "HEAD").stdout.strip() == "main"
+        assert result.ok, result.detail
 
     def test_live_checkout_holds_head_and_branch_locks(self, synced_pair, monkeypatch):
         """Even a switch after the final check cannot redirect the replay."""
