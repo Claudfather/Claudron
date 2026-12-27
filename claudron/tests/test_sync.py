@@ -2185,6 +2185,38 @@ class TestTheLiveTreeOnlyFastForwards:
         if route != "push":
             assert not result.ok and not result.pushed
 
+    def test_push_source_cannot_mix_two_head_reads(self, synced_pair, monkeypatch):
+        _, b = synced_pair
+        _git(b, "commit", "--allow-empty", "-m", "ready")
+        approved = _git(b, "rev-parse", "main").stdout.strip()
+        _git(b, "switch", "-c", "operator")
+        _git(b, "commit", "--allow-empty", "-m", "private operator commit")
+        _git(b, "switch", "main")
+        real = sync_mod.run_git
+        observed = []
+
+        def switch_between_reads(root, *args, **kwargs):
+            if args in (("rev-parse", "HEAD", "--symbolic-full-name", "HEAD"),
+                        ("show-ref", "--verify", "--hash", "refs/heads/main")):
+                _git(b, "switch", "operator")
+                if args[0] == "rev-parse":
+                    # Split the two independent resolutions at the branch switch.
+                    result = real(root, "rev-parse", "HEAD", **kwargs)
+                    _git(b, "switch", "main")
+                    result.stdout += real(root, "symbolic-ref", "HEAD", **kwargs).stdout
+                else:
+                    result = real(root, *args, **kwargs)
+                    _git(b, "switch", "main")
+                observed.append(result.stdout.splitlines()[0])
+                return result
+            return real(root, *args, **kwargs)
+
+        monkeypatch.setattr(sync_mod, "run_git", switch_between_reads)
+        result = sync(detect(b), pull=False)
+        assert result.ok and result.pushed
+        assert _git(b, "ls-remote", "origin", "refs/heads/main").stdout.split()[0] == approved
+        assert observed == [approved]
+
     def test_competing_switch_after_checkout_cannot_stage_other_files(self, synced_pair, monkeypatch):
         a, b = synced_pair
         _git(b, "switch", "-c", "other")

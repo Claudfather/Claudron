@@ -1238,12 +1238,13 @@ def _reap_integrations(root: Path, t: float, *, current: Path | None = None,
 
 
 def _live_head(root: Path, t: float) -> tuple[str, str]:
-    """A commit alone cannot distinguish two branches at the same tip."""
-    head = run_git(root, "rev-parse", "HEAD", "--symbolic-full-name", "HEAD", timeout=t)
-    oid, _, branch = head.stdout.removesuffix("\n").partition("\n")
-    if head.returncode or not branch.startswith("refs/heads/"):
+    """Resolve the commit through the exact branch, never a second read of HEAD."""
+    branch = _branch_ref(root, t)
+    if not branch:
         return "", ""
-    return oid, branch
+    head = run_git(root, "show-ref", "--verify", "--hash", branch, timeout=t)
+    return ("", "") if head.returncode else (head.stdout.strip(), branch)
+
 
 
 @contextmanager
