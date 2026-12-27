@@ -2129,24 +2129,71 @@ class TestTheLiveTreeOnlyFastForwards:
         assert result.ok, result.detail
         assert not any(a_[:2] == ("worktree", "add") for a_ in seen), (
             f"a behind-only state built a worktree: {[a_ for a_ in seen if a_[0]=='worktree']}")
-        assert any(a_[:2] == ("merge", "--ff-only") for a_ in seen), seen
+        assert any(args[:3] == ("read-tree", "-m", "-u") for args in seen), seen
 
-    def test_reset_uses_keep_and_NEVER_hard(self, synced_pair, monkeypatch):
-        """`--keep` refuses rather than clobbering, and the refusal IS the safety
-        property. `--hard` would discard a straggler write silently, which is this
-        issue's own failure mode re-entering through its fix."""
+    def test_live_checkout_holds_head_and_branch_locks(self, synced_pair, monkeypatch):
+        """Even a switch after the final check cannot redirect the replay."""
         a, b = synced_pair
         self._diverge(a, b, conflict=False)
-        seen: list[tuple] = []
+        operator = "tmp/integrate-operator"
+        _git(b, "branch", operator)
+        before = _git(b, "rev-parse", "HEAD").stdout
         real = sync_mod.run_git
-        monkeypatch.setattr(sync_mod, "run_git",
-                            lambda root, *args, **kw: (seen.append(args),
-                                                       real(root, *args, **kw))[1])
-        sync(detect(b), pull=True, push=False, timeout=60.0)
-        resets = [a_ for a_ in seen if a_ and a_[0] == "reset"]
-        assert resets, "no reset was issued, so this proves nothing"
-        assert all("--keep" in a_ for a_ in resets), resets
-        assert not any("--hard" in a_ for a_ in resets), resets
+        attempted = []
+
+        def compete(root, *args, **kw):
+            if args[0] == "read-tree" and root == b:
+                attempted.append(real(b, "switch", operator, timeout=5).returncode)
+                attempted.append(real(b, "update-ref", "refs/heads/main", "HEAD^",
+                                      timeout=5).returncode)
+            return real(root, *args, **kw)
+
+        monkeypatch.setattr(sync_mod, "run_git", compete)
+        result = sync(detect(b), pull=True, push=False, timeout=60.0)
+        assert result.ok, result.detail
+        assert len(attempted) == 2 and all(attempted)
+        assert _git(b, "symbolic-ref", "--short", "HEAD").stdout.strip() == "main"
+        assert _git(b, "rev-parse", "HEAD").stdout != before
+        assert _git(b, "rev-parse", "ORIG_HEAD").stdout == before
+        assert _git(b, "rev-parse", operator).stdout == before
+        assert not _git(b, "status", "--porcelain").stdout
+
+    def test_replay_keeps_a_racing_local_edit(self, synced_pair, monkeypatch):
+        a, b = synced_pair
+        self._diverge(a, b, conflict=False)
+        before = _git(b, "rev-parse", "HEAD").stdout
+        note = b / "_shared/knowledge/shared-note.md"
+        real = sync_mod.run_git
+
+        def edit(root, *args, **kw):
+            if args[0] == "read-tree" and root == b:
+                note.write_text("local edit\n")
+            return real(root, *args, **kw)
+
+        monkeypatch.setattr(sync_mod, "run_git", edit)
+        result = sync(detect(b), push=False)
+        assert not result.ok and "shared-note.md" in result.detail
+        assert note.read_text() == "local edit\n"
+        assert _git(b, "rev-parse", "HEAD").stdout == before
+        _git(b, "switch", "-c", "after-refusal")
+
+    @pytest.mark.skipif(os.name != "posix", reason="POSIX process group")
+    def test_prepare_timeout_releases_git_locks(self, synced_pair):
+        a, b = synced_pair
+        _git(a, "commit", "--allow-empty", "-m", "ahead")
+        _git(a, "push", "origin", "main")
+        before = _git(b, "rev-parse", "HEAD").stdout
+        hook = b / ".git/hooks/reference-transaction"
+        hook.write_text('#!/bin/sh\nif test "$1" = prepared && grep -q " ORIG_HEAD$"; then\n'
+                        '  touch "$(git rev-parse --git-dir)/entered-prepare"\n  sleep 30\nfi\n')
+        hook.chmod(0o755)
+
+        result = sync(detect(b), push=False, timeout=2.0)
+
+        assert (b / ".git/entered-prepare").exists()
+        assert not result.ok and "timed out" in result.detail
+        assert _git(b, "rev-parse", "HEAD").stdout == before
+        assert not list((b / ".git").rglob("*.lock"))
 
     @pytest.mark.parametrize("divergent", [True, False], ids=["replay", "fast-forward"])
     def test_same_tip_branch_switch_refuses_integration(self, synced_pair, monkeypatch, divergent):
@@ -2176,21 +2223,42 @@ class TestTheLiveTreeOnlyFastForwards:
         assert not result.ok
         assert "HEAD changed during integration" in result.detail
 
-    def test_head_moved_between_start_and_reset_is_REFUSED(self, synced_pair, monkeypatch):
-        """The issue names this test and I had not written it — mutation caught
-        that: disabling the check left all six other tests green.
+    @pytest.mark.parametrize("route", ["replay", "fast-forward", "ff-only"])
+    def test_switch_at_live_update_preserves_operator_refs(self, synced_pair, monkeypatch, route):
+        """Switch after Python's last check, just as the updating Git starts."""
+        a, b = synced_pair
+        if route == "replay":
+            self._diverge(a, b, conflict=False)
+        else:
+            _git(a, "commit", "--allow-empty", "-m", "ahead")
+            _git(a, "push", "origin", "main")
+        operator = "tmp/integrate-operator"
+        _git(b, "branch", operator)
+        before = _git(b, "show-ref", "--heads").stdout
+        popen = subprocess.Popen
+        switched = False
 
-        HEAD is asserted not to have moved rather than assumed not to, because a
-        ref that changed meaning is the one thing `reset --keep` cannot protect
-        against — `--keep` compares the WORKING TREE, not the branch ref, so a
-        moved HEAD would be reset away silently. The write lock makes this
-        unlikely; the check makes it impossible, and is sound whether or not the
-        lock was actually taken (the shell writer's flock is a no-op where the
-        binary is absent — #1748).
+        def switch_first(argv, *args, **kwargs):
+            nonlocal switched
+            if (not switched and argv[:3] == ["git", "-C", str(b)]
+                    and argv[3] in ("merge", "reset", "update-ref")):
+                switched = True
+                _git(b, "switch", operator)
+            return popen(argv, *args, **kwargs)
 
-        HEAD is moved FOR REAL mid-integration, not stubbed: a commit lands in the
-        live tree at the moment the worktree's tip is read.
-        """
+        monkeypatch.setattr(subprocess, "Popen", switch_first)
+        result = (pull_ff_only(detect(b)) if route == "ff-only"
+                  else sync(detect(b), pull=True, push=False, timeout=60.0))
+
+        assert switched
+        assert _git(b, "symbolic-ref", "--short", "HEAD").stdout.strip() == operator
+        assert _git(b, "show-ref", "--heads").stdout == before
+        assert not result.ok and not result.pulled
+        assert "HEAD changed during integration" in result.detail
+        assert not _git(b, "status", "--porcelain").stdout
+
+    def test_head_moved_between_start_and_checkout_is_REFUSED(self, synced_pair, monkeypatch):
+        """A real live commit during replay must cause the ref transaction to fail."""
         a, b = synced_pair
         self._diverge(a, b, conflict=False)
         real = sync_mod.run_git

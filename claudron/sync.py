@@ -3,8 +3,8 @@
 `sync` is a thin, explicit git wrapper: commit what the write door staged, integrate
 the upstream, push. Integration never rewrites the live tree: a behind
 clone fast-forwards, a diverged one is rebased in a throwaway worktree and
-the live tree moves only once, by `reset --keep`, to the finished tip
-(#158; unconditional since #193). A conflict or a kill is reported by path
+the live tree moves only once, under Git's ref locks, to the finished tip
+(#158; unconditional since #193). A replay conflict or kill is reported
 and leaves the live tree byte-identical — no markers, nothing half-checked-
 out — never auto-resolved. Notes that arrive CARRYING markers (committed
 that way elsewhere) are quarantined (excluded from index/lookup/recall —
@@ -35,6 +35,7 @@ import subprocess
 import time
 import unicodedata
 from collections.abc import Sequence
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -174,6 +175,24 @@ def _signal_group(pid: int, sig: int) -> bool:
     return True
 
 
+def _stop_git(process: subprocess.Popen) -> None:
+    if os.name != "posix":
+        process.kill()
+        process.wait(timeout=_TERMINATION_GRACE)
+        return
+    # Keep the leader unreaped while signalling its group. Git can release
+    # index.lock in its TERM handler even if a filter ignores that signal.
+    if _signal_group(process.pid, signal.SIGTERM):
+        time.sleep(_TERMINATION_GRACE)
+        _signal_group(process.pid, signal.SIGKILL)
+    reap_by = time.monotonic() + _TERMINATION_GRACE
+    process.wait(timeout=_TERMINATION_GRACE)
+    # The leader may exit ahead of its children. Give the kernel time to
+    # release their descriptors before releasing the vault's writer lock.
+    while time.monotonic() < reap_by and _signal_group(process.pid, 0):
+        time.sleep(0.01)
+
+
 def _run_command(argv: list[str], *, timeout: float | None, text: bool = False,
                  stderr: int = subprocess.PIPE) -> subprocess.CompletedProcess:
     """Supervise the hook's whole Git process group, including filters and hooks."""
@@ -186,17 +205,7 @@ def _run_command(argv: list[str], *, timeout: float | None, text: bool = False,
         # Process creation also spends the shared budget.
         stdout, errors = process.communicate(timeout=_remaining(timeout))
     except BaseException:
-        # Keep the leader unreaped while signalling its group. Git can release
-        # index.lock in its TERM handler even if a filter ignores that signal.
-        if _signal_group(process.pid, signal.SIGTERM):
-            time.sleep(_TERMINATION_GRACE)
-            _signal_group(process.pid, signal.SIGKILL)
-        reap_by = time.monotonic() + _TERMINATION_GRACE
-        process.wait(timeout=_TERMINATION_GRACE)
-        # The leader may exit ahead of its children. Give the kernel time to
-        # release their descriptors before releasing the vault's writer lock.
-        while time.monotonic() < reap_by and _signal_group(process.pid, 0):
-            time.sleep(0.01)
+        _stop_git(process)
         raise
     finally:
         process.stdout.close()
@@ -1073,6 +1082,69 @@ def _reap_integrations(root: Path, t: float, *, current: Path | None = None,
         pass  # Cleanup must never mask an integration failure.
 
 
+def _live_head(root: Path, t: float) -> tuple[str, str]:
+    """A commit alone cannot distinguish two branches at the same tip."""
+    head = run_git(root, "rev-parse", "HEAD", "--symbolic-full-name", "HEAD", timeout=t)
+    oid, _, branch = head.stdout.removesuffix("\n").partition("\n")
+    if head.returncode or not branch.startswith("refs/heads/"):
+        return "", ""
+    return oid, branch
+
+
+def _advance_live(root: Path, start: str, branch: str, tip: str, t: float) -> str:
+    """Lock HEAD and its referent before checking the branch and updating files.
+
+    A check followed by merge/reset still lets checkout change the destination
+    between commands. A prepared update-ref transaction keeps Git's locks until
+    commit or abort. Two-tree read-tree refuses overlapping local changes.
+    """
+    changed = "refusing to move the live tree: HEAD changed during integration"
+    if not all(re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", x) for x in (start, tip)):
+        return "could not resolve the integration commits"
+    argv = ["git", "-C", str(root), "update-ref", "--stdin", "-m", "claudron sync"]
+    _remaining()
+    with subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          stderr=subprocess.DEVNULL, start_new_session=os.name == "posix") as txn:
+        try:
+            # Explicit start makes EOF abort. Do not follow a symbolic ORIG_HEAD.
+            txn.stdin.write((f"start\nupdate HEAD {tip} {start}\n"
+                             f"option no-deref\nupdate ORIG_HEAD {start}\nprepare\n").encode())
+            txn.stdin.flush()
+            # A reference-transaction hook can stall even before prepare replies.
+            expected = b"start: ok\nprepare: ok\n"
+            with ThreadPoolExecutor(max_workers=1) as reader:
+                reply = reader.submit(txn.stdout.read, len(expected))
+                try:
+                    prepared = reply.result(timeout=_remaining(t))
+                except BaseException:
+                    _stop_git(txn)
+                    raise
+            if prepared != expected:
+                if _live_head(root, t) != (start, branch):
+                    return changed
+                return "could not lock the live branch for integration"
+
+            error = ""
+            if _live_head(root, t) != (start, branch):
+                error = changed
+            else:
+                checkout = run_git(root, "read-tree", "-m", "-u", start, tip, timeout=t)
+                if checkout.returncode:
+                    error = f"live update refused: {checkout.stderr.strip()[:200]}"
+            command = b"abort" if error else b"commit"
+            answer, _ = txn.communicate(command + b"\n", timeout=_remaining(t))
+            if txn.returncode or answer != command + b": ok\n":
+                return "could not finish integration; check git status before retrying"
+            return error
+        except (FutureTimeout, subprocess.TimeoutExpired) as exc:
+            raise SyncTimeout("live branch update timed out") from exc
+        except OSError as exc:
+            raise SyncError(f"could not update the live branch: {exc}") from exc
+        finally:
+            if txn.poll() is None:
+                _stop_git(txn)
+
+
 def _integrate_in_worktree(root: Path, t: float) -> tuple[bool, str, list[str]]:
     """Integrate the upstream WITHOUT ever rebasing the live tree (#158 phase 1).
 
@@ -1087,39 +1159,10 @@ def _integrate_in_worktree(root: Path, t: float) -> tuple[bool, str, list[str]]:
     having no charter and no projects file, and **the fleet re-drafted both**.
     Nobody saw a deletion; they saw an absence and treated it as never-existed.
 
-    So integration happens in a throwaway worktree that can be killed without
-    consequence, and the live tree moves ONLY by fast-forward or by ONE
-    `reset --keep` to a tip already built elsewhere.
-
-    **`reset --keep`, NEVER `--hard`, and the refusal IS the safety property.**
-    `--keep` declines rather than clobbering a local modification. `--hard` would
-    discard a straggler write silently — this issue's own failure mode re-entering
-    through its fix, since a file absent from disk is precisely what nobody
-    notices. If a review ever argues for `--hard` because a reset refused, the
-    refusal was correct and the remedy is for whoever wrote the local file to
-    commit it (sync commits only what the write door staged).
-
-    **ON LOCKING.** This assumes only what `sync()` already assumes: the caller
-    holds `vault_write_lock` for the whole critical section. It adds no new
-    locking and relies on none — the worktree lives OUTSIDE the vault root and
-    the live tree is touched by exactly one command. That matters because the
-    shell writer's `flock` is a NO-OP where the `flock` binary is absent (stock
-    macOS; ravi on #1748), so anything here that depended on cross-process
-    mutual exclusion would be depending on a lock that is not always taken.
-    Check the branch and commit immediately before each live update. This
-    catches switches during fetch or replay, but Git still runs the check
-    and the update as separate commands.
+    Build the new tip elsewhere. Only _advance_live may install it, with
+    the expected branch and commit locked and local changes protected.
     """
-    def live_head() -> tuple[str, str]:
-        # Ask Git for both the commit and the full ref. Two branches may point
-        # at the same commit, and --keep only protects working tree changes.
-        head = run_git(root, "rev-parse", "HEAD", "--symbolic-full-name", "HEAD", timeout=t)
-        oid, _, branch = head.stdout.removesuffix("\n").partition("\n")
-        if head.returncode or not branch.startswith("refs/heads/"):
-            return "", ""
-        return oid, branch
-
-    start, branch = live_head()
+    start, branch = _live_head(root, t)
     if not start:
         return False, "could not resolve the live branch and HEAD", []
 
@@ -1150,13 +1193,8 @@ def _integrate_in_worktree(root: Path, t: float) -> tuple[bool, str, list[str]]:
     # SD card is a cost this design must not add to the ordinary path.
     if run_git(root, "merge-base", "--is-ancestor", start, up,
                timeout=t).returncode == 0:
-        if live_head() != (start, branch):
-            return False, "refusing to move the live tree: HEAD changed during integration", []
-        ff = run_git(root, "merge", "--ff-only", "-q", up, timeout=t)
-        if ff.returncode != 0:
-            said = (ff.stderr or ff.stdout).strip()[:200]
-            return False, f"fast-forward failed: {said}", []
-        return True, "", []
+        error = _advance_live(root, start, branch, up, t)
+        return not error, error, []
 
     # --- genuinely divergent: integrate OFF the live tree -------------------
     wt = Path(tempfile.mkdtemp(prefix=_INTEGRATION_PREFIX, dir=root.resolve().parent))
@@ -1191,15 +1229,8 @@ def _integrate_in_worktree(root: Path, t: float) -> tuple[bool, str, list[str]]:
         if not tip:
             return False, "integration produced no tip", []
 
-        if live_head() != (start, branch):
-            return False, "refusing to move the live tree: HEAD changed during integration", []
-
-        kept = run_git(root, "reset", "--keep", tip, timeout=t)
-        if kept.returncode != 0:
-            said = (kept.stderr or kept.stdout).strip()[:200]
-            return False, ("reset --keep refused, so the live tree is unchanged: "
-                           f"{said} — commit the local change and re-run"), []
-        return True, "", []
+        error = _advance_live(root, start, branch, tip, t)
+        return not error, error, []
     finally:
         try:
             if os.path.samestat(reserved, wt.lstat()):
@@ -1411,9 +1442,8 @@ def sync(
         if pull:
             # Files still on disk after the commit above (left behind, or a
             # commit that did not take) do NOT stop the pull. Integration runs
-            # off the live tree, and the live tree moves only by a fast-forward
-            # or one `reset --keep`: each refuses to move over a local file the
-            # incoming change touches, names it, and keeps every other one.
+            # off the live tree. The two-tree checkout refuses to overwrite a
+            # local file the incoming change touches and names the file.
             # Stopping here instead would stop every pull on a clone for as long
             # as one file written outside the door stays there.
             upstream = run_git(
@@ -1442,13 +1472,13 @@ def sync(
                     ok, detail_txt, unmerged = _integrate_in_worktree(root, t)
                 except SyncTimeout as exc:
                     # A timeout OUTSIDE the worktree rebase (fetch, the plain
-                    # fast-forward, the final reset) is still a reported result,
+                    # fast-forward, the final checkout) is still a reported result,
                     # never a raise past the failure handler (#147 defect 3).
                     left = _interrupted_state(root, git_dir, t)
                     result.detail = _detail(
                         f"{exc} — {left}; left for the human"
                         if left
-                        else f"{exc} — repository left consistent"
+                        else f"{exc} — inspect git status before retrying"
                     )
                     return _done(result)
                 if not ok:
@@ -1571,11 +1601,8 @@ def pull_ff_only(vault: Vault, *, timeout: float | None = None) -> SyncResult:
     host that produced #156 that happened at 14:08:39 on 2026-09-09, one pick
     completed and 58 pending, and the tree sat that way until 20:22.
 
-    Every write this does is bounded by construction rather than by the clock:
-    `fetch` writes only under `.git/`, so killing it leaves the working tree
-    untouched; `merge --ff-only` is a single ref-and-tree update with no replay
-    to be interrupted half-way. That is what makes a 2 s budget honest here and
-    dishonest for a rebase.
+    Fetch does not change the checkout. A fast-forward uses the same
+    guarded two-tree checkout as sync and never starts a replay.
 
     NOT FAST-FORWARDABLE IS NOT AN ERROR. A clone with local commits is
     `ahead`, which is a legitimate state that the `--check` door reports and a
@@ -1587,8 +1614,7 @@ def pull_ff_only(vault: Vault, *, timeout: float | None = None) -> SyncResult:
     THE FETCH NAMES THE UPSTREAM'S OWN REMOTE AND REF, never the default
     branch: on a clone whose HEAD tracks something else, fetching the default
     branch by name would leave `@{upstream}` stale and the following
-    `merge --ff-only @{upstream}` would fast-forward onto a ref nobody
-    refreshed -- a silent no-op that reads as success.
+    fast-forward would use a stale ref and report success.
 
     Refusals are `sync()`'s, reused rather than restated: mid-surgery via
     :func:`_interrupted_state`, a side branch via :func:`_refuse_off_default`.
@@ -1604,9 +1630,7 @@ def pull_ff_only(vault: Vault, *, timeout: float | None = None) -> SyncResult:
 
     result = SyncResult()
 
-    # The same write lock `sync()` takes, for the same reason: a `merge
-    # --ff-only` updates working-tree files and must not interleave with a
-    # concurrent `capture` writing a note and an index on this machine.
+    # Serialize with captures while Git updates the checkout.
     with vault_write_lock(vault):
         interrupted = _interrupted_state(root, git_dir, t)
         if interrupted:
@@ -1625,6 +1649,10 @@ def pull_ff_only(vault: Vault, *, timeout: float | None = None) -> SyncResult:
             result.detail = off_default
             return result
 
+        start, live_branch = _live_head(root, t)
+        if not start:
+            result.detail = "could not resolve the live branch and HEAD"
+            return result
         upstream = run_git(root, "rev-parse", "--abbrev-ref", "@{upstream}", timeout=t)
         if upstream.returncode != 0 or not upstream.stdout.strip():
             # No tracking branch is a legitimate local-only vault, not a fault:
@@ -1647,9 +1675,18 @@ def pull_ff_only(vault: Vault, *, timeout: float | None = None) -> SyncResult:
             )
             return result
 
-        merged = run_git(root, "merge", "--ff-only", "-q", ref, timeout=t)
-        if merged.returncode == 0:
-            result.pulled = True
+        target = run_git(root, "rev-parse", "--verify", ref, timeout=t)
+        tip = target.stdout.strip()
+        if target.returncode or not tip:
+            result.detail = "could not resolve upstream"
+            return result
+        if start == tip or run_git(root, "merge-base", "--is-ancestor", tip, start,
+                                    timeout=t).returncode == 0:
+            result.pulled = True  # Already up to date, including a local-only lead.
+            return result
+        if run_git(root, "merge-base", "--is-ancestor", start, tip, timeout=t).returncode == 0:
+            result.detail = _advance_live(root, start, live_branch, tip, t)
+            result.pulled = not result.detail
             return result
 
         # Not fast-forwardable: count what is waiting rather than echoing git.
