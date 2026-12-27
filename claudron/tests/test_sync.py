@@ -2209,7 +2209,7 @@ class TestTheLiveTreeOnlyFastForwards:
         assert not (b / "other.md").exists()
         assert not _git(b, "status", "--porcelain").stdout
 
-    @pytest.mark.parametrize("change", ["moved", "commit", "edit"])
+    @pytest.mark.parametrize("change", ["moved", "commit", "edit", "ignored"])
     def test_cleanup_preserves_operator_work_at_removal(self, synced_pair, monkeypatch, change):
         a, b = synced_pair
         self._diverge(a, b, conflict=False)
@@ -2223,10 +2223,10 @@ class TestTheLiveTreeOnlyFastForwards:
                     _git(wt, "commit", "--allow-empty", "-m", "operator commit")
                     claimed.append((wt, _git(wt, "rev-parse", "HEAD").stdout))
                 return listing
-            if args[:2] == ("worktree", "remove"):
-                wt = Path(args[-1])
-                if change == "edit":
-                    (wt / "operator.md").write_text("operator work\n")
+            if args[:2] == ("rm", "-qr"):
+                wt = Path(root)
+                if change in ("edit", "ignored"):
+                    (wt / ("operator.bak" if change == "ignored" else "operator.md")).write_text("operator work\n")
                 else:
                     blocked = real(wt, "-c", "user.name=t", "-c", "user.email=t@t",
                                    "commit", "--allow-empty", "-m", "operator", timeout=5)
@@ -2240,8 +2240,77 @@ class TestTheLiveTreeOnlyFastForwards:
         if change != "commit":
             assert wt.exists()
             assert _git(wt, "rev-parse", "HEAD").stdout == tip
-        if change == "edit":
-            assert (wt / "operator.md").read_text() == "operator work\n"
+        if change in ("edit", "ignored"):
+            assert (wt / ("operator.bak" if change == "ignored" else "operator.md")).read_text() == "operator work\n"
+
+    def test_missing_registration_restored_before_removal_is_preserved(self, synced_pair, monkeypatch):
+        _, b = synced_pair
+        tip = _git(b, "rev-parse", "HEAD").stdout.strip()
+        wt = b.parent / ".claudron-integrate-restored"
+        _git(b, "worktree", "add", "--detach", "--lock", "--reason",
+             sync_mod._INTEGRATION_OWNER + tip, str(wt), tip)
+        hidden = b.parent / "relocated"
+        wt.rename(hidden)
+        real = sync_mod.run_git
+        attempts = []
+
+        def restore(root, *args, **kw):
+            result = real(root, *args, **kw)
+            if args[:2] == ("worktree", "unlock"):
+                hidden.rename(wt)
+                attempts.append(real(wt, "-c", "user.name=t", "-c", "user.email=t@t",
+                                     "commit", "--allow-empty", "-m", "operator", timeout=5))
+            return result
+
+        monkeypatch.setattr(sync_mod, "run_git", restore)
+        assert sync(detect(b), pull=False, push=False).ok
+        assert len(attempts) == 1 and "lock" in attempts[0].stderr
+        assert wt.is_dir() and _git(wt, "rev-parse", "HEAD").stdout.strip() == tip
+        _git(wt, "commit", "--allow-empty", "-m", "operator after cleanup")
+        assert sync(detect(b), pull=False, push=False).ok
+        assert _git(wt, "log", "-1", "--format=%s").stdout.strip() == "operator after cleanup"
+
+    def test_detached_commit_after_replay_is_not_installed_or_removed(self, synced_pair, monkeypatch):
+        a, b = synced_pair
+        self._diverge(a, b, conflict=False)
+        before = _git(b, "rev-parse", "HEAD").stdout
+        real = sync_mod.run_git
+        edits = []
+
+        def after_replay(root, *args, **kw):
+            result = real(root, *args, **kw)
+            if args[0] == "rebase" and not result.returncode:
+                _git(root, "commit", "--allow-empty", "-m", "operator")
+                edits.append((root, _git(root, "rev-parse", "HEAD").stdout))
+            return result
+
+        monkeypatch.setattr(sync_mod, "run_git", after_replay)
+        result = sync(detect(b), push=False)
+        wt, operator = edits[0]
+        assert not result.ok
+        assert _git(b, "rev-parse", "HEAD").stdout == before
+        assert _git(wt, "rev-parse", "HEAD").stdout == operator
+
+    @pytest.mark.skipif(os.name != "posix", reason="POSIX process group")
+    def test_committed_hook_timeout_never_stages_inverse_changes(self, synced_pair):
+        a, b = synced_pair
+        rel = "_shared/knowledge/incoming.md"
+        (a / rel).write_text("incoming\n")
+        _git(a, "add", rel)
+        _git(a, "commit", "-m", "incoming")
+        _git(a, "push", "origin", "main")
+        hook = b / ".git/hooks/reference-transaction"
+        hook.write_text('#!/bin/sh\nif test "$1" = committed && grep -q " ORIG_HEAD$"; then\n'
+                        '  touch "$(git rev-parse --git-dir)/entered-commit"\n  sleep 30\nfi\n')
+        hook.chmod(0o755)
+        result = sync(detect(b), push=False, timeout=2.0)
+        assert (b / ".git/entered-commit").exists()
+        assert not result.ok
+        hook.unlink()
+        retry = sync(detect(b))
+        assert retry.ok and not retry.committed
+        assert _git(b, "show", f"HEAD:{rel}").stdout == "incoming\n"
+        assert not _git(b, "status", "--porcelain").stdout
 
     def test_live_checkout_holds_head_and_branch_locks(self, synced_pair, monkeypatch):
         """Even a switch after the final check cannot redirect the replay."""

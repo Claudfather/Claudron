@@ -310,14 +310,19 @@ def run_git(root: Path, *args: str, timeout: float | None = None,
     if args and args[0] == "rebase":
         # A user's rebase.updateRefs=true would move other local branches
         # pointing at commits replayed even in a detached worktree.
-        prefix.extend(("-c", "rebase.updateRefs=false"))
+        prefix.extend(("-c", "rebase.updateRefs=false", "-c", "core.logAllRefUpdates=true"))
+    env = None
+    if index_file is not None:
+        env = {**os.environ, "GIT_INDEX_FILE": str(index_file)}
+    elif args[:1] == ("rebase",):
+        env = {**os.environ, "GIT_REFLOG_ACTION": root.name}
     nul = "-z" in (args[:args.index("--")] if "--" in args else args)
     try:
         out = _run_command(
             ["git", "-C", str(root), *prefix, *_literal_paths(args)],
             timeout=_remaining(timeout),
             supervise=args[:1] == ("rebase",) and timeout is not None,
-            env={**os.environ, "GIT_INDEX_FILE": str(index_file)} if index_file else None,
+            env=env,
         )
     except (FileNotFoundError, PermissionError) as exc:
         raise SyncError(f"git is unavailable: {exc}") from exc
@@ -367,6 +372,9 @@ def _interrupted_state(root: Path, git_dir: Path | None, t: float) -> str | None
     in this module could see it.
     """
     if git_dir is not None:
+        if (git_dir / "claudron-index-pending").exists():
+            return ("interrupted index publication: inspect HEAD, index and "
+                    "index.lock before clearing claudron-index-pending")
         for marker, what in (
             ("rebase-merge", "a rebase is stopped part-way"),
             ("rebase-apply", "a rebase or `git am` is stopped part-way"),
@@ -1030,6 +1038,64 @@ _INTEGRATION_PREFIX = ".claudron-integrate-"
 _INTEGRATION_OWNER = "claudron integration "
 
 
+def _forget_missing(root: Path, wt: Path, tip: str, t: float) -> None:
+    """Keep a restored checkout from acquiring a new tip during unregistration."""
+    common = run_git(root, "rev-parse", "--git-common-dir", timeout=t)
+    if common.returncode or not common.stdout.strip():
+        return
+    # Consult the registered back-pointer, never infer a worktree ID by name.
+    records = root / common.stdout.removesuffix("\n") / "worktrees"
+    for admin in records.iterdir():
+        if admin.is_symlink() or not re.fullmatch(r"[-.a-zA-Z0-9_]+", admin.name):
+            continue
+        if (admin / "gitdir").read_bytes().rstrip(b"\n") != os.fsencode(wt / ".git"):
+            continue
+        with _ref_transaction(admin, f"verify HEAD {tip}", t) as txn:
+            if txn is not None and (admin / "HEAD").read_text().strip() == tip:
+                _unregister_missing(root, wt, t)
+        return
+
+
+def _unregister_missing(root: Path, wt: Path, t: float) -> None:
+    if run_git(root, "worktree", "unlock", str(wt), timeout=t).returncode:
+        return
+    try:
+        wt.lstat()
+    except FileNotFoundError:
+        run_git(root, "worktree", "remove", str(wt), timeout=t)
+
+
+def _retire_clean(root: Path, wt: Path, tip: str, t: float) -> None:
+    """Remove tracked files only. Git's recursive removal also deletes ignored files."""
+    link = wt / ".git"
+    if not stat.S_ISREG(link.lstat().st_mode):
+        return
+    data = link.read_bytes()
+    admin = _git_dir(wt, t)
+    if (admin is None or data != b"gitdir: " + os.fsencode(admin) + b"\n"
+            or (admin / "gitdir").read_bytes().rstrip(b"\n") != os.fsencode(link)):
+        return
+    with _ref_transaction(wt, f"verify HEAD {tip}", t) as txn:
+        if txn is None or run_git(wt, "symbolic-ref", "-q", "HEAD", timeout=t).returncode != 1:
+            return
+        dirty = run_git(wt, "status", "--porcelain", "--ignored", "-z", timeout=t)
+        if dirty.returncode or dirty.stdout or link.read_bytes() != data:
+            return
+        if run_git(wt, "rm", "-qr", "--ignore-unmatch", "--", ".", timeout=t).returncode:
+            return
+        if any(p != link for p in wt.iterdir()) or link.read_bytes() != data:
+            return
+        link.unlink()
+        try:
+            wt.rmdir()
+        except OSError:
+            # Even a late ignored file keeps its checkout. Never replace a new link.
+            with link.open("xb") as restore:
+                restore.write(data)
+            return
+        _unregister_missing(root, wt, t)
+
+
 def _reap_integrations(root: Path, t: float, *, current: Path | None = None,
                        start: str = "", tips: tuple[str, ...] = ()) -> None:
     """Remove only our detached worktree or an unchanged, vanished predecessor.
@@ -1066,9 +1132,8 @@ def _reap_integrations(root: Path, t: float, *, current: Path | None = None,
                 try:
                     wt.lstat()
                 except FileNotFoundError:
-                    pass
-                else:
-                    continue
+                    _forget_missing(root, wt, tip, t)
+                continue
             elif wt != current:
                 continue
             elif tip not in tips:
@@ -1078,22 +1143,9 @@ def _reap_integrations(root: Path, t: float, *, current: Path | None = None,
                     continue
                 last = run_git(wt, "reflog", "show", "-1", "--format=%H%x00%gs",
                                "HEAD", timeout=t, stdout_is_data=False)
-                if last.returncode or not last.stdout.startswith(f"{tip}\0rebase (pick):"):
+                if last.returncode or not last.stdout.startswith(f"{tip}\0{wt.name} (pick):"):
                     continue
-            if current is None:
-                if not run_git(root, "worktree", "unlock", str(wt), timeout=t).returncode:
-                    run_git(root, "worktree", "remove", str(wt), timeout=t)
-                continue
-            # A detached commit can be clean. Hold Git's lock on the expected
-            # tip through removal. Leave ambiguous files, even ignored ones.
-            with _ref_transaction(wt, f"verify HEAD {tip}", t) as txn:
-                if txn is None or run_git(wt, "symbolic-ref", "-q", "HEAD", timeout=t).returncode != 1:
-                    continue
-                dirty = run_git(wt, "status", "--porcelain", "--ignored", "-z", timeout=t)
-                if dirty.returncode or dirty.stdout:
-                    continue
-                if not run_git(root, "worktree", "unlock", str(wt), timeout=t).returncode:
-                    run_git(root, "worktree", "remove", str(wt), timeout=t)
+            _retire_clean(root, wt, tip, t)
     except (SyncError, OSError):
         pass  # Cleanup must never mask an integration failure.
 
@@ -1153,12 +1205,17 @@ def _advance_live(root: Path, start: str, branch: str, tip: str, t: float) -> st
     if path.returncode or not path.stdout.strip():
         return "could not locate the Git index"
     index = root / path.stdout.removesuffix("\n")
+    git_dir = _git_dir(root, t)
+    if git_dir is None or index != git_dir / "index":
+        return "refusing to integrate with an alternate Git index"
     lock = index.with_name(index.name + ".lock")
     commands = f"update HEAD {tip} {start}\noption no-deref\nupdate ORIG_HEAD {start}"
     try:
         handle = lock.open("xb")
     except OSError as exc:
         return f"could not lock the Git index: {exc}"
+    pending = index.with_name("claudron-index-pending")
+    publishing = False
     installed = False
     try:
         with handle, index.open("rb") as source:
@@ -1172,6 +1229,12 @@ def _advance_live(root: Path, start: str, branch: str, tip: str, t: float) -> st
                                index_file=lock)
             if checkout.returncode:
                 return f"live update refused: {checkout.stderr.strip()[:200]}"
+            # A committed hook can stall after Git has published the ref.
+            # Block an unattended retry from committing the old index in reverse
+            # if the process dies or the shared deadline precludes readback.
+            with pending.open("x") as marker:
+                marker.write(f"{branch} {start} {tip}\n")
+            publishing = True
             answer, _ = txn.communicate(b"commit\n", timeout=_remaining(t))
             if txn.returncode or answer != b"commit: ok\n":
                 return "could not finish integration; check git status before retrying"
@@ -1181,7 +1244,18 @@ def _advance_live(root: Path, start: str, branch: str, tip: str, t: float) -> st
     except OSError as exc:
         return f"could not update the Git index; check git status: {exc}"
     finally:
-        if not installed:
+        if publishing and not installed:
+            # _ref_transaction has reaped the process by this point.
+            actual = _live_head(root, t)
+            if actual == (tip, branch):
+                os.replace(lock, index)
+                installed = True
+            elif actual == (start, branch):
+                publishing = False
+                pending.unlink()
+        if installed:
+            pending.unlink()
+        elif not publishing:
             lock.unlink(missing_ok=True)
 
 
@@ -1267,9 +1341,16 @@ def _integrate_in_worktree(root: Path, t: float, authorized: str) -> tuple[bool,
                            "(no markers) — resolve on the default branch and re-run: "
                            f"{name_paths(unmerged) or 'unknown paths'}"), unmerged
 
-        tip = run_git(wt, "rev-parse", "HEAD", timeout=t).stdout.strip()
-        if not tip:
-            return False, "integration produced no tip", []
+        # A successful rebase can be followed immediately by an operator
+        # checkout or commit. Only accept Git's own replay record for this run.
+        observed = run_git(wt, "rev-parse", "HEAD", timeout=t).stdout.strip()
+        last = run_git(wt, "reflog", "show", "-1", "--format=%H%x00%gs",
+                       "HEAD", timeout=t, stdout_is_data=False)
+        if (not observed or last.returncode
+                or not last.stdout.startswith(f"{observed}\0{wt.name} (")
+                or run_git(wt, "merge-base", "--is-ancestor", up, observed, timeout=t).returncode):
+            return False, "could not verify the replay tip; inspect the integration worktree", []
+        tip = observed
 
         error = _advance_live(root, start, branch, tip, t)
         return not error, error, []
