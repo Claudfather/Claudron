@@ -2198,7 +2198,7 @@ class TestTheLiveTreeOnlyFastForwards:
 
         def after_checkout(root, *args, **kwargs):
             result = real(root, *args, **kwargs)
-            if args[0] == "read-tree" and root == b and not result.returncode:
+            if args[:3] == ("read-tree", "-m", "-u") and root == b and not result.returncode:
                 attempts.append(real(b, "switch", "other", timeout=5).returncode)
             return result
 
@@ -2242,6 +2242,25 @@ class TestTheLiveTreeOnlyFastForwards:
             assert _git(wt, "rev-parse", "HEAD").stdout == tip
         if change in ("edit", "ignored"):
             assert (wt / ("operator.bak" if change == "ignored" else "operator.md")).read_text() == "operator work\n"
+
+    def test_cleanup_preserves_operator_replacement_directory(self, synced_pair, monkeypatch):
+        a, b = synced_pair
+        self._diverge(a, b, conflict=False)
+        real = sync_mod.run_git
+        replacement = []
+
+        def replace(root, *args, **kwargs):
+            if args[:2] == ("rm", "-qr"):
+                root.rename(root.with_name("original"))
+                _git(b, "clone", "--local", str(b), str(root))
+                replacement.append(root)
+            return real(root, *args, **kwargs)
+
+        monkeypatch.setattr(sync_mod, "run_git", replace)
+        assert sync(detect(b), push=False).ok
+        wt, = replacement
+        assert not _git(wt, "status", "--porcelain").stdout
+        assert (wt / "_shared/knowledge/shared-note.md").is_file()
 
     @pytest.mark.parametrize("target", ["start", "upstream", "replay"])
     def test_cleanup_preserves_operator_switch_to_known_tip(self, synced_pair, monkeypatch, target):
@@ -2335,6 +2354,59 @@ class TestTheLiveTreeOnlyFastForwards:
         assert _git(b, "show", f"HEAD:{rel}").stdout == "incoming\n"
         assert not _git(b, "status", "--porcelain").stdout
 
+    def test_pending_index_never_reports_clean(self, synced_pair):
+        _, b = synced_pair
+        marker = b / ".git/claudron-index-pending"
+        marker.touch()
+        result = check(detect(b))
+        assert result.state == "unknown" and "claudron-index-pending" in result.detail
+        assert marker.exists()
+
+    def test_interrupted_checkout_blocks_unattended_retry(self, synced_pair, monkeypatch):
+        a, b = synced_pair
+        rel = "_shared/knowledge/incoming.md"
+        (a / rel).write_text("incoming\n")
+        _git(a, "add", rel)
+        _git(a, "commit", "-m", "incoming")
+        _git(a, "push", "origin", "main")
+        before = _git(b, "rev-parse", "HEAD").stdout
+        real = sync_mod.run_git
+
+        def stop(root, *args, **kwargs):
+            result = real(root, *args, **kwargs)
+            if args[:3] == ("read-tree", "-m", "-u") and not result.returncode:
+                raise SyncTimeout("checkout interrupted after writing")
+            return result
+
+        monkeypatch.setattr(sync_mod, "run_git", stop)
+        assert not sync(detect(b), push=False).ok
+        assert (b / rel).read_text() == "incoming\n"
+        retry = sync(detect(b), pull=False, push=False)
+        assert not retry.ok and "claudron-index-pending" in retry.detail
+        assert _git(b, "rev-parse", "HEAD").stdout == before
+
+    @pytest.mark.skipif(os.name != "posix", reason="POSIX transaction hook")
+    def test_committed_hook_moving_head_blocks_index_publication(self, synced_pair):
+        a, b = synced_pair
+        _git(b, "switch", "-c", "operator")
+        (b / "saved.md").write_text("operator content\n")
+        _git(b, "add", "saved.md")
+        _git(b, "commit", "-m", "operator")
+        _git(b, "switch", "main")
+        _git(a, "commit", "--allow-empty", "-m", "incoming")
+        _git(a, "push", "origin", "main")
+        hook = b / ".git/hooks/reference-transaction"
+        hook.write_text('#!/bin/sh\nif test "$1" = committed && grep -q " ORIG_HEAD$"; then\n'
+                        '  git update-ref refs/heads/main "$(git rev-parse operator)"\nfi\n')
+        hook.chmod(0o755)
+        result = sync(detect(b), push=False)
+        hook.unlink()
+        assert _git(b, "rev-parse", "HEAD").stdout == _git(b, "rev-parse", "operator").stdout
+        assert not result.ok
+        retry = sync(detect(b), pull=False, push=False)
+        assert not retry.ok and "claudron-index-pending" in retry.detail
+        assert _git(b, "show", "HEAD:saved.md").stdout == "operator content\n"
+
     @pytest.mark.parametrize("ff_only", [False, True])
     def test_switch_back_cannot_substitute_another_upstream(self, synced_pair, monkeypatch, ff_only):
         a, b = synced_pair
@@ -2376,7 +2448,7 @@ class TestTheLiveTreeOnlyFastForwards:
         attempted = []
 
         def compete(root, *args, **kw):
-            if args[0] == "read-tree" and root == b:
+            if args[:3] == ("read-tree", "-m", "-u") and root == b:
                 attempted.append(real(b, "switch", operator, timeout=5).returncode)
                 attempted.append(real(b, "update-ref", "refs/heads/main", "HEAD^",
                                       timeout=5).returncode)
@@ -2400,7 +2472,7 @@ class TestTheLiveTreeOnlyFastForwards:
         real = sync_mod.run_git
 
         def edit(root, *args, **kw):
-            if args[0] == "read-tree" and root == b:
+            if args[:3] == ("read-tree", "-m", "-u") and root == b:
                 note.write_text("local edit\n")
             return real(root, *args, **kw)
 

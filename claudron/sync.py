@@ -32,6 +32,7 @@ import socket
 import stat
 import tempfile
 import subprocess
+import sys
 import time
 import unicodedata
 from collections.abc import Sequence
@@ -272,7 +273,8 @@ def _line_ends(text: str) -> str:
 
 
 def run_git(root: Path, *args: str, timeout: float | None = None,
-            stdout_is_data: bool = True, index_file: Path | None = None) -> subprocess.CompletedProcess:
+            stdout_is_data: bool = True, index_file: Path | None = None,
+            checkout: tuple[os.stat_result, Path] | None = None) -> subprocess.CompletedProcess:
     """The package git invoker: guarded subprocess with SyncError-typed
     environment failures (git missing/not executable, timeouts). Interactive
     ref transactions use their own bounded subprocess in _ref_transaction.
@@ -317,9 +319,18 @@ def run_git(root: Path, *args: str, timeout: float | None = None,
     elif args[:1] == ("rebase",):
         env = {**os.environ, "GIT_REFLOG_ACTION": root.name}
     nul = "-z" in (args[:args.index("--")] if "--" in args else args)
+    argv = ["git", "-C", str(root), *prefix, *_literal_paths(args)]
+    if checkout is not None:
+        # Bind cleanup to the verified directory in the child. Re-resolving
+        # the pathname in Git could target a replacement checkout. Never
+        # change the caller's working directory or use preexec_fn in threads.
+        expected, admin = checkout
+        argv = [sys.executable, "-I", "-S", "-c", _IN_CHECKOUT, str(root),
+                str(expected.st_dev), str(expected.st_ino), str(admin),
+                *prefix, *_literal_paths(args)]
     try:
         out = _run_command(
-            ["git", "-C", str(root), *prefix, *_literal_paths(args)],
+            argv,
             timeout=_remaining(timeout),
             supervise=args[:1] == ("rebase",) and timeout is not None,
             env=env,
@@ -1120,8 +1131,20 @@ def _unregister_missing(admin: Path, wt: Path, tip: str, owner: str) -> None:
         retired.rmdir()
 
 
+_IN_CHECKOUT = """
+import os, sys
+path, dev, ino, admin = sys.argv[1:5]
+os.chdir(path)
+here = os.stat(".")
+if (here.st_dev, here.st_ino) != (int(dev), int(ino)):
+    sys.exit(1)
+os.execvp("git", ["git", "--git-dir=" + admin, "--work-tree=.", *sys.argv[5:]])
+"""
+
+
 def _retire_clean(root: Path, wt: Path, tip: str, start: str, t: float) -> None:
     """Remove tracked files only. Git's recursive removal also deletes ignored files."""
+    original = wt.lstat()
     link = wt / ".git"
     if not stat.S_ISREG(link.lstat().st_mode):
         return
@@ -1141,18 +1164,29 @@ def _retire_clean(root: Path, wt: Path, tip: str, start: str, t: float) -> None:
         dirty = run_git(wt, "status", "--porcelain", "--ignored", "-z", timeout=t)
         if dirty.returncode or dirty.stdout or link.read_bytes() != data:
             return
-        if run_git(wt, "rm", "-qr", "--ignore-unmatch", "--", ".", timeout=t).returncode:
-            return
-        if any(p != link for p in wt.iterdir()) or link.read_bytes() != data:
-            return
-        link.unlink()
+        if os.name != "posix":
+            return  # No directory-relative unlink on this platform.
+        fd = os.open(wt, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         try:
-            wt.rmdir()
-        except OSError:
-            # Even a late ignored file keeps its checkout. Never replace a new link.
-            with link.open("xb") as restore:
-                restore.write(data)
-            return
+            if not os.path.samestat(original, os.fstat(fd)):
+                return
+            if run_git(wt, "rm", "-qr", "--ignore-unmatch", "--", ".", timeout=t,
+                       checkout=(original, admin)).returncode:
+                return
+            if (os.listdir(fd) != [".git"] or not os.path.samestat(original, wt.lstat())
+                    or link.read_bytes() != data):
+                return
+            os.unlink(".git", dir_fd=fd)
+            try:
+                wt.rmdir()
+            except OSError:
+                # Never replace a new link or restore it in a replacement directory.
+                with os.fdopen(os.open(".git", os.O_WRONLY | os.O_CREAT | os.O_EXCL,
+                                       0o600, dir_fd=fd), "wb") as restore:
+                    restore.write(data)
+                return
+        finally:
+            os.close(fd)
         _unregister_missing(admin, wt, tip, _INTEGRATION_OWNER + start)
 
 
@@ -1276,38 +1310,39 @@ def _advance_live(root: Path, start: str, branch: str, tip: str, t: float) -> st
                 return "refusing to move the live tree: HEAD changed during integration"
             if txn is None:
                 return "could not lock the live branch for integration"
+            # Refuse ordinary overlapping edits before creating a recovery
+            # marker. Even the first write of the real checkout can be interrupted.
+            preview = run_git(root, "read-tree", "-n", "-m", "-u", start, tip,
+                              timeout=t, index_file=lock)
+            if preview.returncode:
+                return f"live update refused: {preview.stderr.strip()[:200]}"
+            with pending.open("x") as marker:
+                marker.write(f"{branch} {start} {tip}\n")
             checkout = run_git(root, "read-tree", "-m", "-u", start, tip, timeout=t,
                                index_file=lock)
             if checkout.returncode:
-                return f"live update refused: {checkout.stderr.strip()[:200]}"
-            # A committed hook can stall after Git has published the ref.
-            # Block an unattended retry from committing the old index in reverse
-            # if the process dies or the shared deadline precludes readback.
-            with pending.open("x") as marker:
-                marker.write(f"{branch} {start} {tip}\n")
+                return f"live update refused: {checkout.stderr.strip()[:200]}; inspect claudron-index-pending"
             publishing = True
             answer, _ = txn.communicate(b"commit\n", timeout=_remaining(t))
             if txn.returncode or answer != b"commit: ok\n":
                 return "could not finish integration; check git status before retrying"
-            os.replace(lock, index)
-            installed = True
-            return ""
     except OSError as exc:
         return f"could not update the Git index; check git status: {exc}"
     finally:
-        if publishing and not installed:
-            # _ref_transaction has reaped the process by this point.
-            actual = _live_head(root, t)
-            if actual == (tip, branch):
-                os.replace(lock, index)
-                installed = True
-            elif actual == (start, branch):
-                publishing = False
-                pending.unlink()
-        if installed:
-            pending.unlink()
-        elif not publishing:
+        if publishing:
+            # Git releases its locks before the committed hook. Reacquire
+            # them even on success. A timeout may also have published the ref.
+            with _ref_transaction(root, f"verify HEAD {tip}", t) as guard:
+                if guard is not None and _live_head(root, t) == (tip, branch):
+                    try:
+                        os.replace(lock, index)
+                        pending.unlink()
+                        installed = True
+                    except OSError as exc:
+                        raise SyncError(f"interrupted index publication: {exc}") from exc
+        else:
             lock.unlink(missing_ok=True)
+    return "" if installed else "HEAD changed during integration; inspect claudron-index-pending"
 
 
 def _upstream(root: Path, authorized: str, t: float) -> tuple[str, str, str] | None:
@@ -2053,6 +2088,9 @@ def check(vault: Vault, *, timeout: float | None = None,
     r = CheckResult(last_sync_ok_at=last_ok)
     try:
         r.interrupted = _interrupted_state(root, git_dir, t)
+        if r.interrupted and "claudron-index-pending" in r.interrupted:
+            r.detail = r.interrupted
+            return r  # Publication is unresolved. No healthy verdict is possible.
         r.default_branch = _default_branch(root, t)
 
         head = run_git(root, "symbolic-ref", "--quiet", "--short", "HEAD", timeout=t)
