@@ -2243,6 +2243,28 @@ class TestTheLiveTreeOnlyFastForwards:
         if change in ("edit", "ignored"):
             assert (wt / ("operator.bak" if change == "ignored" else "operator.md")).read_text() == "operator work\n"
 
+    @pytest.mark.parametrize("target", ["start", "upstream", "replay"])
+    def test_cleanup_preserves_operator_switch_to_known_tip(self, synced_pair, monkeypatch, target):
+        a, b = synced_pair
+        self._diverge(a, b, conflict=False)
+        advance = sync_mod._advance_live
+        claimed = []
+
+        def switch_back(root, start, branch, tip, timeout):
+            wt, = b.parent.glob(".claudron-integrate-*")
+            _git(wt, "commit", "--allow-empty", "-m", "operator work")
+            operator = _git(wt, "rev-parse", "HEAD").stdout.strip()
+            destination = {"start": start, "upstream": "origin/main", "replay": tip}[target]
+            _git(wt, "switch", "--detach", destination)
+            claimed.append((wt, operator))
+            return advance(root, start, branch, tip, timeout)
+
+        monkeypatch.setattr(sync_mod, "_advance_live", switch_back)
+        assert sync(detect(b), push=False).ok
+        (wt, operator), = claimed
+        assert wt.exists() and str(wt) in _git(b, "worktree", "list").stdout
+        assert operator in _git(wt, "reflog", "--format=%H").stdout.splitlines()
+
     def test_missing_registration_restored_before_removal_is_preserved(self, synced_pair, monkeypatch):
         _, b = synced_pair
         tip = _git(b, "rev-parse", "HEAD").stdout.strip()
@@ -2496,7 +2518,7 @@ class TestTheLiveTreeOnlyFastForwards:
             "the racing commit's file was discarded — exactly what the refusal "
             "exists to prevent")
 
-    @pytest.mark.parametrize("state", ["gone", "moved", "active", "unreadable", "refused"])
+    @pytest.mark.parametrize("state", ["gone", "moved", "returned", "active", "unreadable", "refused"])
     def test_a_killed_runs_leftovers_are_swept_by_the_NEXT_sync(
             self, synced_pair, monkeypatch, state):
         """#158, #271. Capture a real engine registration before replay. Simulate
@@ -2518,8 +2540,10 @@ class TestTheLiveTreeOnlyFastForwards:
             assert not sync(detect(b), pull=True, push=False).ok
         wt, = worktrees
         assert _git(wt, "branch", "--show-current").stdout == ""
-        if state == "moved":
+        if state in ("moved", "returned"):
             _git(wt, "commit", "--allow-empty", "-m", "rescued work")
+            if state == "returned":
+                _git(wt, "switch", "--detach", "HEAD^")
         if state != "active":
             shutil.rmtree(wt)  # The registration survives the directory.
         if state == "refused":

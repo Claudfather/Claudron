@@ -1038,6 +1038,24 @@ _INTEGRATION_PREFIX = ".claudron-integrate-"
 _INTEGRATION_OWNER = "claudron integration "
 
 
+def _owned_history(admin: Path, wt: Path, start: str, tip: str, t: float,
+                   *, creation_only: bool = False) -> bool:
+    """Under the HEAD lock, require creation followed only by this run's replay.
+
+    A detached operator can switch back even to the exact replay result. The
+    private reflog may then be the only remaining reference to their commit.
+    """
+    log = run_git(admin, "reflog", "show", "--format=%H%x00%gs", "HEAD",
+                  timeout=t, stdout_is_data=False)
+    rows = log.stdout.splitlines()
+    if (log.returncode or log.stderr or not rows or rows[-1] != start + "\0"
+            or not rows[0].startswith(tip + "\0")):
+        return False
+    if creation_only:
+        return len(rows) == 1
+    return all(row.partition("\0")[2].startswith(wt.name + " (") for row in rows[:-1])
+
+
 def _forget_missing(root: Path, wt: Path, tip: str, t: float) -> None:
     """Keep a restored checkout from acquiring a new tip during unregistration."""
     common = run_git(root, "rev-parse", "--git-common-dir", timeout=t)
@@ -1051,7 +1069,8 @@ def _forget_missing(root: Path, wt: Path, tip: str, t: float) -> None:
         if (admin / "gitdir").read_bytes().rstrip(b"\n") != os.fsencode(wt / ".git"):
             continue
         with _ref_transaction(admin, f"verify HEAD {tip}", t) as txn:
-            if txn is not None and (admin / "HEAD").read_text().strip() == tip:
+            if (txn is not None and (admin / "HEAD").read_text().strip() == tip
+                    and _owned_history(admin, wt, tip, tip, t, creation_only=True)):
                 _unregister_missing(admin, wt, tip, _INTEGRATION_OWNER + tip)
         return
 
@@ -1117,6 +1136,8 @@ def _retire_clean(root: Path, wt: Path, tip: str, start: str, t: float) -> None:
     with _ref_transaction(wt, f"verify HEAD {tip}", t) as txn:
         if txn is None or run_git(wt, "symbolic-ref", "-q", "HEAD", timeout=t).returncode != 1:
             return
+        if not _owned_history(admin, wt, start, tip, t):
+            return
         dirty = run_git(wt, "status", "--porcelain", "--ignored", "-z", timeout=t)
         if dirty.returncode or dirty.stdout or link.read_bytes() != data:
             return
@@ -1136,7 +1157,7 @@ def _retire_clean(root: Path, wt: Path, tip: str, start: str, t: float) -> None:
 
 
 def _reap_integrations(root: Path, t: float, *, current: Path | None = None,
-                       start: str = "", tips: tuple[str, ...] = ()) -> None:
+                       start: str = "", replayed: str = "") -> None:
     """Remove only our detached worktree or an unchanged, vanished predecessor.
 
     Git records the owner and starting tip at creation. A name alone proves
@@ -1173,17 +1194,8 @@ def _reap_integrations(root: Path, t: float, *, current: Path | None = None,
                 except FileNotFoundError:
                     _forget_missing(root, wt, tip, t)
                 continue
-            elif wt != current:
+            if wt != current or (replayed and tip != replayed):
                 continue
-            elif tip not in tips:
-                # A kill after a successful pick leaves an intermediate tip.
-                # Require Git's record of the pick for this exact private HEAD.
-                if not _rebase_marker_dir(_git_dir(wt, t)):
-                    continue
-                last = run_git(wt, "reflog", "show", "-1", "--format=%H%x00%gs",
-                               "HEAD", timeout=t, stdout_is_data=False)
-                if last.returncode or not last.stdout.startswith(f"{tip}\0{wt.name} (pick):"):
-                    continue
             _retire_clean(root, wt, tip, start, t)
     except (SyncError, OSError):
         pass  # Cleanup must never mask an integration failure.
@@ -1407,7 +1419,7 @@ def _integrate_in_worktree(root: Path, t: float, authorized: str,
     finally:
         try:
             if os.path.samestat(reserved, wt.lstat()):
-                _reap_integrations(root, t, current=wt, start=start, tips=(start, up, tip))
+                _reap_integrations(root, t, current=wt, start=start, replayed=tip)
                 wt.rmdir()  # An empty reservation left by a failed add.
         except OSError:
             pass
