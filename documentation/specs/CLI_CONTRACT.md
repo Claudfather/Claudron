@@ -65,10 +65,23 @@ One shape, every command:
   (§Command-specific contracts); `lookup` →
   `{query, results}`, each result `{title, score, match_type, tier, path, tags,
   maturity, trust, trusted}` (§Trust-aware reads); `related` →
-  `{note, related: [{path, title, tier, direction, hops}]}` (`direction` ∈
-  `out`/`in`/`both` for a direct neighbor, else `N-hop`); `links` →
-  `{broken: [{src, target}], orphans: [path]}` (both keys always present in
-  `--json`; the `--broken`/`--orphans` flags filter human output only).
+  `{note, related: [{path, title, tier, direction, hops, relations, in_text}]}`
+  (`direction` ∈ `out`/`in`/`both` for a direct neighbor, else `N-hop`);
+  `links` → `{broken: [{src, target}], orphans: [path]}` (both keys always
+  present in `--json`; the `--broken`/`--orphans` flags filter human output
+  only); `graph` → `{nodes, edges: [{source, target, relations, in_text}]}`.
+- **Relation links** (`related`, `links`, `graph`; SCHEMA.md §Wikilinks):
+  `relations` lists the relation fields that join two notes, as
+  `{name, direction}`. `name` is `part_of`, `instance_of`, `depends_on`,
+  `owned_by`, `supersedes` or `related`. `direction` is `out` when this note's
+  header names the other, `in` when the other's header names this one, `both`
+  for both. `in_text` is true when a wikilink in the text joins them. On a
+  `related` row the two describe the direct link, so a farther neighbor has
+  `[]` and `false`, and the row's own `direction` covers text and relations
+  together. On a graph edge `direction` is `out` (`source`'s header names
+  `target`) and `in_text` is about `source`'s text. A broken `links` row that a
+  relation field names also has `relation`, one row for each such field; a name
+  missing from both the text and a field is that one row.
 - `ok` is `errors == []` (warnings don't flip it).
 - The envelope is ASCII: a character outside ASCII is written as a JSON
   escape. A file name need not be UTF-8, and a byte in it that is not

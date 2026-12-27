@@ -471,7 +471,12 @@ def cmd_related(args) -> int:
               file=sys.stderr)
         return 0
     for h in hits:
-        print(f"  {h['direction']:>5s}  {h['title'] or '?':<40s} {h['path']}")
+        # A relation's own direction is said only where the row's "both" does not tell it.
+        named = ", ".join(
+            r["name"] if r["direction"] == h["direction"] else f"{r['name']} {r['direction']}"
+            for r in h["relations"])
+        print(f"  {h['direction']:>5s}  {h['title'] or '?':<40s} {h['path']}"
+              + (f"  ({named})" if named else ""))
     return 0
 
 
@@ -492,7 +497,8 @@ def cmd_links(args) -> int:
         if report["broken"]:
             print(f"broken links ({len(report['broken'])}):")
             for b in report["broken"]:
-                print(f"  [[{b['target']}]]  ← {b['src']}")
+                named = f"  ({b['relation']})" if "relation" in b else ""
+                print(f"  [[{b['target']}]]  ← {b['src']}{named}")
         else:
             print("broken links: none")
     if show_orphans:
