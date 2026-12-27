@@ -1106,9 +1106,23 @@ def _integrate_in_worktree(root: Path, t: float) -> tuple[bool, str, list[str]]:
     shell writer's `flock` is a NO-OP where the `flock` binary is absent (stock
     macOS; ravi on #1748), so anything here that depended on cross-process
     mutual exclusion would be depending on a lock that is not always taken.
-    Nothing here does. The HEAD-did-not-move assertion below is the check that
-    does not require a lock to be sound.
+    Check the branch and commit immediately before each live update. This
+    catches switches during fetch or replay, but Git still runs the check
+    and the update as separate commands.
     """
+    def live_head() -> tuple[str, str]:
+        # Ask Git for both the commit and the full ref. Two branches may point
+        # at the same commit, and --keep only protects working tree changes.
+        head = run_git(root, "rev-parse", "HEAD", "--symbolic-full-name", "HEAD", timeout=t)
+        oid, _, branch = head.stdout.removesuffix("\n").partition("\n")
+        if head.returncode or not branch.startswith("refs/heads/"):
+            return "", ""
+        return oid, branch
+
+    start, branch = live_head()
+    if not start:
+        return False, "could not resolve the live branch and HEAD", []
+
     upstream = run_git(root, "rev-parse", "--abbrev-ref", "@{upstream}", timeout=t)
     if upstream.returncode != 0 or not upstream.stdout.strip():
         return True, "pull skipped: this branch has no upstream to rebase onto", []
@@ -1122,10 +1136,9 @@ def _integrate_in_worktree(root: Path, t: float) -> tuple[bool, str, list[str]]:
         said = (fetched.stderr or fetched.stdout).strip()[:200]
         return False, f"fetch failed: {said}", []
 
-    start = run_git(root, "rev-parse", "HEAD", timeout=t).stdout.strip()
     up = run_git(root, "rev-parse", ref, timeout=t).stdout.strip()
-    if not start or not up:
-        return False, "could not resolve HEAD or upstream", []
+    if not up:
+        return False, "could not resolve upstream", []
     if start == up:
         return True, "", []
     if run_git(root, "merge-base", "--is-ancestor", up, start,
@@ -1137,6 +1150,8 @@ def _integrate_in_worktree(root: Path, t: float) -> tuple[bool, str, list[str]]:
     # SD card is a cost this design must not add to the ordinary path.
     if run_git(root, "merge-base", "--is-ancestor", start, up,
                timeout=t).returncode == 0:
+        if live_head() != (start, branch):
+            return False, "refusing to move the live tree: HEAD changed during integration", []
         ff = run_git(root, "merge", "--ff-only", "-q", up, timeout=t)
         if ff.returncode != 0:
             said = (ff.stderr or ff.stdout).strip()[:200]
@@ -1176,15 +1191,8 @@ def _integrate_in_worktree(root: Path, t: float) -> tuple[bool, str, list[str]]:
         if not tip:
             return False, "integration produced no tip", []
 
-        # HEAD MUST NOT HAVE MOVED, asserted rather than assumed. The write lock
-        # is held for the whole sync so a capture cannot have committed, and a
-        # straggler shell write does not move HEAD — but a ref that changed
-        # meaning is the one thing `reset --keep` cannot protect against, and
-        # this check is sound whether or not any lock was actually taken.
-        now = run_git(root, "rev-parse", "HEAD", timeout=t).stdout.strip()
-        if now != start:
-            return False, ("refusing to move the live tree: HEAD changed during "
-                           f"integration ({start[:12]} -> {now[:12]})"), []
+        if live_head() != (start, branch):
+            return False, "refusing to move the live tree: HEAD changed during integration", []
 
         kept = run_git(root, "reset", "--keep", tip, timeout=t)
         if kept.returncode != 0:

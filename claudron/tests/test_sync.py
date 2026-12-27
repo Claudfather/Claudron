@@ -2148,6 +2148,34 @@ class TestTheLiveTreeOnlyFastForwards:
         assert all("--keep" in a_ for a_ in resets), resets
         assert not any("--hard" in a_ for a_ in resets), resets
 
+    @pytest.mark.parametrize("divergent", [True, False], ids=["replay", "fast-forward"])
+    def test_same_tip_branch_switch_refuses_integration(self, synced_pair, monkeypatch, divergent):
+        """The checked-out branch can change without the commit changing."""
+        a, b = synced_pair
+        if divergent:
+            self._diverge(a, b, conflict=False)
+        else:
+            _git(a, "commit", "--allow-empty", "-m", "ahead")
+            _git(a, "push", "origin", "main")
+        operator = "tmp/integrate-operator"
+        _git(b, "branch", operator)
+        before = _git(b, "show-ref", "--heads").stdout
+        real = sync_mod.run_git
+
+        def switch_branch(root, *args, **kw):
+            result = real(root, *args, **kw)
+            if args[0] == ("rebase" if divergent else "fetch") and not result.returncode:
+                _git(b, "switch", operator)
+            return result
+
+        monkeypatch.setattr(sync_mod, "run_git", switch_branch)
+        result = sync(detect(b), pull=True, push=False, timeout=60.0)
+
+        assert _git(b, "symbolic-ref", "--short", "HEAD").stdout.strip() == operator
+        assert _git(b, "show-ref", "--heads").stdout == before
+        assert not result.ok
+        assert "HEAD changed during integration" in result.detail
+
     def test_head_moved_between_start_and_reset_is_REFUSED(self, synced_pair, monkeypatch):
         """The issue names this test and I had not written it — mutation caught
         that: disabling the check left all six other tests green.
