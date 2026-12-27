@@ -1,6 +1,7 @@
 {
   "_about": "Retrieval eval seed — query→expected-note pairs run against the reference vault (examples/reference-vault). Measures today's heuristic lookup so the E4 SQLite/FTS5 build stays trigger-gated (D6/F2): if the paraphrase-miss rate here crosses the agreed threshold, the scale tier is warranted; until then the deferral is evidence-based, not assumed. `kind`: 'literal' = words that appear in the note (title/tag/body); 'paraphrase' = a synonym/rephrase that shares few surface words (the F2 blind spot heuristic search is expected to miss). `expects` = vault-relative path that SHOULD rank in the top-k.",
   "k": 5,
+  "off_topic": ["setting up a python virtualenv", "how to bake sourdough", "the", "api", "app"],
   "queries": [
     {"kind": "literal", "query": "JWT validation gotchas", "expects": "_shared/knowledge/jwt-validation-gotchas.md"},
     {"kind": "literal", "query": "auth service decision", "expects": "_shared/decisions/auth-service-decision.md"},

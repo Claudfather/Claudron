@@ -13,8 +13,10 @@ from __future__ import annotations
 
 import json
 import re
+from collections import Counter
 from dataclasses import dataclass
 from datetime import date
+from math import log
 from pathlib import Path
 from typing import Iterator, NamedTuple
 
@@ -35,7 +37,9 @@ from .vault import (
     SHARED_SUBDIRS,
     Vault,
     _child_dirs,
-    index_is_stale,
+    _scan_vault,
+    index_files,
+    index_stamp,
     iter_markdown_files,
     note_tiers,
     parse_frontmatter,
@@ -80,7 +84,7 @@ class KnowledgeResult:
 
 W_TITLE_EXACT = 100
 W_ALIAS_EXACT = 90
-W_TITLE_SUBSTR = 80
+W_TITLE_PHRASE = 90
 W_HEADING = 70
 W_TAG_EXACT = 60
 W_TITLE_WORD_OVERLAP = 50
@@ -92,14 +96,7 @@ W_BODY_EXTRA_CAP = 25
 
 TIER_A_THRESHOLD = 50  # if best Tier A score < this, fall back to Tier B
 
-W_WORD_BOUNDARY_BONUS = 10  # bonus when substring match aligns to word boundaries
-
 SCORE_CAP = 200
-
-
-def _is_word_boundary_match(needle: str, haystack: str) -> bool:
-    """True if *needle* appears in *haystack* at word boundaries on both sides."""
-    return bool(re.search(r"\b" + re.escape(needle) + r"\b", haystack))
 
 
 def _derive_title(stem: str) -> str:
@@ -131,11 +128,8 @@ def _stamp(fm: dict) -> str:
 
 
 def _parse_doc(path: Path, tier: str) -> KnowledgeDoc | None:
-    try:
-        text = path.read_text(encoding="utf-8")
-    except OSError:
-        return None
-    if has_conflict_markers(text):
+    text = _read_note(path)
+    if text is None or has_conflict_markers(text):
         return None  # quarantined until a human resolves (stateless)
     fm, body = parse_frontmatter(text)
     title = fm.get("title") or _derive_title(path.stem)
@@ -268,9 +262,23 @@ def note_sections(body: str) -> list[str]:
     return [name for _, name in section_headings(body.splitlines())]
 
 
+def record_index_write(index: dict, entry: dict, path: Path, text: str) -> None:
+    """Apply a single successful write using the rebuild's quarantine rule."""
+    rel = entry["path"]
+    stamp = index_stamp(path)
+    index["entries"] = [e for e in index["entries"] if e["path"] != rel]
+    if has_conflict_markers(text):
+        index["quarantined"][rel] = stamp
+    else:
+        index["quarantined"].pop(rel, None)
+        entry["stat"] = stamp
+        index["entries"].append(entry)
+
+
 def write_index(vault: "Vault", index: dict) -> None:
     """Persist the index. Write failures warn, never raise — the index is
     a disposable mirror; the vault stays the source of truth."""
+    index["entries"].sort(key=lambda entry: entry["path"])
     index_dir = vault.root / ".claudron"
     try:
         index_dir.mkdir(exist_ok=True)
@@ -287,39 +295,77 @@ def write_index(vault: "Vault", index: dict) -> None:
 
 
 def ensure_index(vault: "Vault") -> dict:
-    """A fresh index: loaded when current, rebuilt when stale/missing.
-    The one home of the freshness policy (lookup and the write engine
-    both go through it)."""
+    """Use a current cache or refresh changed rows under the writer lock."""
+    current = load_index(vault)
+    if current is not None:
+        return current
+    return refresh_index(vault)
+
+
+def refresh_index(vault: Vault) -> dict:
+    """Refresh a known-stale index, reusing matching rows."""
     try:
-        return load_index(vault) or build_index(vault)
+        with vault_write_lock(vault):
+            # A capture may have landed while we waited. Re-read both sources.
+            index = _refresh_index(vault, _read_index_raw(vault))
+            write_index(vault, index)
+            return index
     except VaultLockTimeout:
-        # Only a lock holder may replace or prune the shared index. A bounded
-        # reader can still search the local files without writing the cache.
-        return _index_from_tree(vault)
+        # A bounded reader may search the current files but cannot publish.
+        return _refresh_index(vault, _read_index_raw(vault))
+
+
+def _read_note(md: Path) -> str | None:
+    try:
+        return md.read_text(encoding="utf-8")
+    except (OSError, UnicodeError):
+        return None
 
 
 def _iter_indexable(vault: "Vault"):
-    """Yield ``(path, tier, text)`` for every note that belongs in the index —
-    readable and not quarantined. The single walk :func:`build_index` and
-    :func:`index_divergence` share, so "what is indexed" cannot drift between
-    the builder and the drift-detector."""
-    for base, tier in note_tiers(vault):
+    """Readable notes outside quarantine, for divergence and doctor."""
+    for base, tier in note_tiers(_scan_vault(vault.root)):
         for md in iter_markdown_files(base):
-            try:
-                text = md.read_text(encoding="utf-8")
-            except OSError:
+            text = _read_note(md)
+            if text is not None and not has_conflict_markers(text):
+                yield md, tier, text
+
+
+def _refresh_index(vault: Vault, cached: dict | None) -> dict:
+    """Iterate the live tree, so deleted rows cannot survive a refresh.
+
+    A move needs a new entry even for identical bytes: tier, filename,
+    default title and slug can all depend on the new location.
+    """
+    old = {e["path"]: e for e in cached["entries"]} if cached else {}
+    conflicts = cached.get("quarantined", {}) if cached else {}
+    quarantine = {}
+    entries = []
+    for path, (tier, stamp) in sorted(index_files(vault).items()):
+        entry = old.get(path)
+        if stamp is not None:
+            if entry and entry["tier"] == tier and entry.get("stat") == stamp:
+                entries.append(entry)
                 continue
-            if has_conflict_markers(text):
-                continue  # quarantined (see _parse_doc)
-            yield md, tier, text
-
-
-def _index_from_tree(vault: "Vault") -> dict:
-    entries: list[dict] = []
-    for md, tier, text in _iter_indexable(vault):
+            if conflicts.get(path) == stamp:
+                quarantine[path] = stamp
+                continue
+        md = vault.root / path
+        text = _read_note(md)
+        if text is None:
+            continue  # no row or stamp: retry on the next check
+        if has_conflict_markers(text):
+            quarantine[path] = stamp
+            continue
         fm, body = parse_frontmatter(text)
-        entries.append(index_entry(fm, body, md, tier, vault.root))
-    return {"schema_version": SCHEMA_VERSION, "entries": entries}
+        entry = index_entry(fm, body, md, tier, vault.root)
+        entry["stat"] = stamp
+        entries.append(entry)
+    return {"schema_version": SCHEMA_VERSION, "entries": entries, "quarantined": quarantine}
+
+
+def _index_from_tree(vault: Vault) -> dict:
+    return _refresh_index(vault, None)
 
 
 def build_index(vault: "Vault") -> dict:
@@ -337,61 +383,43 @@ def build_index(vault: "Vault") -> dict:
         return index
 
 
-def _read_index_raw(vault: "Vault") -> dict | None:
-    """The index.json decode both :func:`load_index` and :func:`index_divergence`
-    share — read, parse, shape-check, schema-version-check. Returns ``None`` on
-    missing/corrupt/stale-schema (no pruning; that is load_index's job). One home
-    so the two callers can't drift on the decode."""
-    index_path = vault.root / ".claudron" / "index.json"
-    if not index_path.is_file():
-        return None
+def _read_index_raw(vault: Vault, index_path: Path | None = None) -> dict | None:
+    """Decode the disposable cache without hiding drift from status."""
+    index_path = index_path or vault.root / ".claudron/index.json"
     try:
-        data = json.loads(index_path.read_text())
-    except (json.JSONDecodeError, OSError):
+        data = json.loads(index_path.read_text(encoding="utf-8"))
+    except (ValueError, OSError):
         return None
-    if not (isinstance(data, dict) and "entries" in data):
+    if not isinstance(data, dict) or data.get("schema_version") != SCHEMA_VERSION:
         return None
-    if data.get("schema_version") != SCHEMA_VERSION:
-        return None  # stale schema — trigger rebuild
+    entries = data.get("entries")
+    if not isinstance(entries, list) or not isinstance(data.get("quarantined"), dict):
+        return None
+    if not all(isinstance(e, dict) and isinstance(e.get("path"), str)
+               and isinstance(e.get("tier"), str) and "title" in e and "stat" in e for e in entries):
+        return None
+    return data
+
+
+def _fresh_index(vault: Vault, index_path: Path | None = None) -> dict | None:
+    data = _read_index_raw(vault, index_path)
+    if data is None:
+        return None
+    files = index_files(vault)
+    for entry in data["entries"]:
+        if entry["stat"] is None or files.pop(entry["path"], None) != (entry["tier"], entry["stat"]):
+            return None
+    # Only marker-bearing notes have no row. A read error must be retried.
+    if any(stamp is None for _, stamp in files.values()):
+        return None
+    if {path: stamp for path, (_, stamp) in files.items()} != data["quarantined"]:
+        return None
     return data
 
 
 def load_index(vault: Vault) -> dict | None:
-    """Load index if it exists and is fresh. Returns None if stale or missing.
-
-    Prunes ghost entries — index rows whose note has since been deleted from
-    disk — before returning, rewriting the index when it does. mtime-forward
-    staleness cannot see a deletion (a removed file leaves nothing newer), so
-    without this a deleted note would linger in dedup and lookup until the
-    next full rebuild."""
-    index_path = vault.root / ".claudron" / "index.json"
-    if not index_path.is_file():
-        return None
-    if index_is_stale(vault, index_path):
-        return None
-    data = _read_index_raw(vault)
-    if data is None:
-        return None
-    entries = data["entries"]
-    live = [e for e in entries if (vault.root / e.get("path", "")).exists()]
-    if len(live) == len(entries):
-        return data
-    # Ghosts to drop — but a concurrent capture may have appended between our
-    # read and now. Re-read under the write-lock and prune THAT, so we never
-    # clobber the appended entry with our stale snapshot.
-    try:
-        with vault_write_lock(vault):
-            fresh = _read_index_raw(vault)
-            if fresh is None:
-                return data
-            fresh["entries"] = [
-                e for e in fresh["entries"] if (vault.root / e.get("path", "")).exists()
-            ]
-            write_index(vault, fresh)
-            return fresh
-    except VaultLockTimeout:
-        # A bounded reader already has the live rows. Leave pruning to a writer.
-        return {**data, "entries": live}
+    """Return a current cache. Missing, changed or deleted paths require refresh."""
+    return _fresh_index(vault)
 
 
 def index_divergence(vault: "Vault", *, quarantined: set[str] | None = None) -> dict:
@@ -405,8 +433,8 @@ def index_divergence(vault: "Vault", *, quarantined: set[str] | None = None) -> 
     a stale/garbage index with no error. Surfaced by ``claudron status`` and read
     by the G1 gate; zero on a fresh index.
 
-    Reads ``index.json`` raw (not through :func:`load_index`, which auto-prunes
-    ghosts and hides staleness). ``quarantined`` (vault-relative conflicted
+    Reads ``index.json`` raw (not through :func:`load_index`, which rejects
+    stale rows). ``quarantined`` (vault-relative conflicted
     paths) lets a caller that already scanned for markers — ``status`` — pass its
     set so the on-disk walk stays stat-only instead of re-reading every note
     body; omitted, we read bodies via :func:`_iter_indexable` to exclude
@@ -424,7 +452,7 @@ def index_divergence(vault: "Vault", *, quarantined: set[str] | None = None) -> 
         skip = set(quarantined)
         on_disk = {
             rel
-            for base, _tier in note_tiers(vault)
+            for base, _tier in note_tiers(_scan_vault(vault.root))
             for md in iter_markdown_files(base)
             if (rel := str(md.relative_to(vault.root))) not in skip
         }
@@ -443,120 +471,100 @@ def index_divergence(vault: "Vault", *, quarantined: set[str] | None = None) -> 
 # ── scoring ──────────────────────────────────────────────────────────
 
 
-def _score_term(
-    term: str,
-    title: str,
-    tags: list[str],
-    filename: str,
-    *,
-    title_weight: int,
-    boundary_bonus: int = 0,
-) -> tuple[int, str]:
-    """Score one lowercased term against an entry's title/tags/filename.
-
-    Shared by both `_score_index_entry` passes; they differ only in
-    `title_weight` and whether `boundary_bonus` applies.
-    """
-    total = 0
-    best_type = "none"
-    if term in title:
-        total += title_weight
-        if boundary_bonus and _is_word_boundary_match(term, title):
-            total += boundary_bonus
-        best_type = "title"
-    if any(term == t for t in tags):
-        total += W_TAG_EXACT
-        if best_type == "none":
-            best_type = "tag"
-    if any(term in t for t in tags) and not any(term == t for t in tags):
-        total += W_TAG_PARTIAL
-        if best_type == "none":
-            best_type = "tag"
-    if term in filename:
-        total += W_FILENAME
-        if best_type == "none":
-            best_type = "filename"
-    return total, best_type
+# Ignore prose glue in fuzzy matches. Exact titles and aliases bypass this filter.
+_STOPWORDS = frozenset("""
+    a an and are as at be by do does for from how i in is it of on or our
+    the this to was we what when where which who why with you your
+""".split())
 
 
-def _score_index_entry(query: str, entry: dict) -> tuple[int, str]:
-    """Score a single index entry against *query*. Returns (score, match_type)."""
-    q = query.lower()
+def _words(text: str) -> list[str]:
+    # Hyphens and underscores both separate words in note names.
+    return re.findall(r"[^\W_]+", text.lower())
 
-    title = entry.get("title", "").lower()
-    tags = [str(t).lower() for t in entry.get("tags", [])]
-    aliases = [str(a).lower() for a in entry.get("aliases", [])]
+
+def _terms(query: str) -> list[str]:
+    words = _words(query)
+    if not words and query.strip():  # e.g. a literal emoji
+        return [query.strip()]
+    return list(dict.fromkeys(w for w in words if w not in _STOPWORDS
+                              and (len(w) >= 3 or len(words) == 1)))
+
+
+def _weights(query: str, entries: list[dict]) -> dict[str, float]:
+    """Smoothed inverse document frequency over eligible indexed fields."""
+    terms = _terms(query)
+    if len(terms) < 2:
+        return dict.fromkeys(terms, 1.0)
+    counts = Counter()
+    for e in entries:
+        fields = [e["title"], e["filename"], *e["tags"]]
+        counts.update(set(_words(" ".join(map(str, fields)))).intersection(terms))
+    return {t: 1 + log((1 + len(entries)) / (1 + counts[t])) for t in terms}
+
+
+def _score_index_entry(query: str, entry: dict, weights: dict[str, float] | None = None) -> tuple[int, str]:
+    """Keep explicit names intact. Average fuzzy evidence across distinct terms."""
+    q = query.strip().lower()
+    title = str(entry.get("title", "")).lower()
+    if q and q == title:
+        return W_TITLE_EXACT, "title"
+    if q and q in (str(a).lower() for a in entry.get("aliases", [])):
+        return W_ALIAS_EXACT, "alias"
     filename = entry.get("filename", "").lower()
+    if q and q == entry.get("path", "").lower():
+        return W_FILENAME, "filename"
+    if weights is None:  # single-entry caller (subject resolution)
+        weights = dict.fromkeys(_terms(q), 1.0)
+    if not weights:
+        return (W_FILENAME, "filename") if q and q == filename else (0, "none")
 
-    # Try single-substring first (exact phrase match scores higher)
-    if q == title:
-        return min(W_TITLE_EXACT, SCORE_CAP), "title"
-    if q in aliases:
-        return min(W_ALIAS_EXACT, SCORE_CAP), "alias"
-
-    # Single phrase substring (word-boundary matches score higher)
-    total, best_type = _score_term(
-        q,
-        title,
-        tags,
-        filename,
-        title_weight=W_TITLE_SUBSTR,
-        boundary_bonus=W_WORD_BOUNDARY_BONUS,
-    )
-    if total > 0:
-        return min(total, SCORE_CAP), best_type
-
-    # Multi-word tokenization: score each word independently
-    tokens = q.split()
-    if len(tokens) > 1:
-        token_total = 0
-        token_type = "none"
-        for token in tokens:
-            term_total, term_type = _score_term(
-                token, title, tags, filename, title_weight=W_TITLE_WORD_OVERLAP
-            )
-            token_total += term_total
-            if token_type == "none":
-                token_type = term_type
-        if token_total > 0:
-            return min(token_total, SCORE_CAP), token_type
-
-    return 0, "none"
+    tags = {str(t).lower() for t in entry.get("tags", [])}
+    if len(weights) > 1 and q in tags:
+        return W_TAG_EXACT, "tag"
+    tag_words = set(_words(" ".join(tags)))
+    title_words = set(_words(title))
+    file_words = set(_words(filename))
+    phrase = q in title and re.search(r"(?<![^\W_])" + re.escape(q) + r"(?![^\W_])", title)
+    total = 0.0
+    kind = "none"
+    for term, weight in weights.items():
+        score = 0
+        if phrase or term in title_words:
+            score += W_TITLE_PHRASE if phrase else W_TITLE_WORD_OVERLAP
+            kind = "title"
+        if term in tags or term in tag_words:
+            score += W_TAG_EXACT if term in tags else W_TAG_PARTIAL
+            if kind != "title":
+                kind = "tag"
+        if term in file_words:
+            score += W_FILENAME
+            if kind == "none":
+                kind = "filename"
+        total += weight * score
+    return round(total / sum(weights.values())), kind
 
 
-def _score_body(query: str, doc: KnowledgeDoc) -> tuple[int, str]:
-    """Tier B: score against body content (headings + body text)."""
-    q = query.lower()
-    body = doc.body.lower()
-    total = 0
-    best_type = "none"
-
-    # Check headings
-    for line in doc.body.splitlines():
-        if re.match(r"^#{1,3}\s", line) and q in line.lower():
-            total += W_HEADING
-            best_type = "heading"
-            break
-
-    # Body substring
-    matches = body.count(q)
-    if matches > 0:
-        total += W_BODY
-        if best_type == "none":
-            best_type = "content"
-        extra = min((matches - 1) * W_BODY_EXTRA, W_BODY_EXTRA_CAP)
-        total += extra
-
-    # Multi-word tokenization for body
-    if total == 0:
-        tokens = q.split()
-        if len(tokens) > 1:
-            token_hits = sum(1 for t in tokens if t in body)
-            if token_hits > 0:
-                total += W_BODY * token_hits // len(tokens)
-                best_type = "content"
-
-    return min(total, SCORE_CAP), best_type
+def _score_body(weights: dict[str, float], doc: KnowledgeDoc) -> tuple[int, str]:
+    """Apply the same term boundaries and normalization to fallback results."""
+    counts = Counter(_words(doc.body))
+    headings = {word for line in doc.body.splitlines() if re.match(r"^#{1,3}\s", line)
+                for word in _words(line)}
+    total = 0.0
+    kind = "content"
+    for term, weight in weights.items():
+        hits = counts[term] if term.isalnum() else doc.body.count(term)
+        # A regular plural can contribute weak body evidence in a prose
+        # query. It cannot match an implicit project name or a heading.
+        if not hits and len(weights) > 1 and len(term) >= 4 and term.isascii() and term.isalpha():
+            hits = counts[term + "s"]
+        if hits:
+            score = W_BODY + min((hits - 1) * W_BODY_EXTRA, W_BODY_EXTRA_CAP)
+            if term in headings:
+                score += W_HEADING
+                kind = "heading"
+            total += weight * score
+    return round(total / sum(weights.values())), kind
 
 
 # ── filtering ────────────────────────────────────────────────────────
@@ -638,6 +646,7 @@ def lookup(
         eligible.add(f"project:{project}")
     if fleet:
         eligible.add(f"fleet:{fleet}")
+    entries = []
     for entry in index.get("entries", []):
         if restrict_tiers and entry.get("tier", "shared") not in eligible:
             continue
@@ -648,9 +657,23 @@ def lookup(
         if not include_external and trust_class(entry.get("maturity", ""), entry.get("source_type", "")) \
                 == "external":
             continue  # decided from the index, before the note is opened
-        score, match_type = _score_index_entry(query, entry)
-        if score <= 0:
-            continue
+        entries.append(entry)
+
+    weights = _weights(query, entries)
+    candidates = []
+    for entry in entries:
+        score, match_type = _score_index_entry(query, entry, weights)
+        if score > 0:
+            key = _rank_key(entry["maturity"], entry["source_type"], score, entry["tier"], entry["path"])
+            candidates.append((key, entry, score, match_type))
+    candidates.sort(key=lambda row: row[0])
+    rank_changed = False
+    for key, entry, score, match_type in candidates:
+        # Refill rejected rows, and keep weak candidates for merging on fallback.
+        if not rank_changed and limit is not None and len(results) >= 2 * limit and (
+            not tier_b or best_a_score >= TIER_A_THRESHOLD
+        ):
+            break
         doc_path = vault.root / entry["path"]
         doc = _parse_doc(doc_path, entry.get("tier", "shared"))
         # A warm index can still describe a note's old status or maturity.
@@ -661,18 +684,22 @@ def lookup(
             continue
         if not include_external and doc.trust == "external":
             continue
+        # A live demotion invalidates the cached order. Keep looking for
+        # reviewed notes even if enough lower-trust hits have been opened.
+        if key != _rank_key(doc.maturity, doc.source_type, score, doc.tier, entry["path"]):
+            rank_changed = True
         best_a_score = max(best_a_score, score)
         results.append(KnowledgeResult(doc=doc, score=score, match_type=match_type))
 
     # ── Tier B: full-text fallback ──
-    if tier_b and best_a_score < TIER_A_THRESHOLD:
+    if weights and tier_b and best_a_score < TIER_A_THRESHOLD:
         result_by_path = {r.doc.source_path: r for r in results}
         for doc in _collect_all_docs(vault, project=project, fleet=fleet, restrict_tiers=restrict_tiers):
             if doc.note_type == "person" or _is_doc_excluded(
                 doc, include_archived, include_expired, as_of=effective_day,
             ):
                 continue
-            score, match_type = _score_body(query, doc)
+            score, match_type = _score_body(weights, doc)
             if score > 0:
                 existing = result_by_path.get(doc.source_path)
                 if existing is not None:
@@ -690,20 +717,19 @@ def lookup(
     if not include_external:  # Tier B parsed every note; drop its external drafts too
         results = [r for r in results if r.doc.trust != "external"]
 
-    def _sort_key(r: KnowledgeResult) -> tuple:
-        # Reviewed notes first (a high-scoring draft must never outrank a note a
-        # person verified), then the unrated notes and the authored drafts by
-        # score, then an included external draft. Keying the first group on
-        # `trusted` put every unrated note above every draft too, so a fresh
-        # capture sank below weaker matches (#247). At equal score a trusted note
-        # goes first (unrated before draft), then -ladder_index (canonical before
-        # verified), then tier. ladder_index > 0 is verified(1) or canonical(2).
-        group = 0 if ladder_index(r.doc.maturity) > 0 else 2 if r.doc.trust == "external" else 1
-        return (group, -r.score, not r.doc.trusted, -ladder_index(r.doc.maturity),
-                _tier_rank(r.doc.tier))
-
-    results.sort(key=_sort_key)
+    results.sort(key=lambda r: _rank_key(
+        r.doc.maturity, r.doc.source_type, r.score, r.doc.tier,
+        str(r.doc.source_path.relative_to(vault.root)),
+    ))
     return results[:limit]
+
+
+def _rank_key(maturity: str, source_type: str, score: int, tier: str, path: str) -> tuple:
+    """Same trust-first ordering before and after live eligibility checks (#247)."""
+    trust = trust_class(maturity, source_type)
+    level = ladder_index(maturity)
+    group = 0 if level > 0 else 2 if trust == "external" else 1
+    return group, -score, trust != "trusted", -level, _tier_rank(tier), path
 
 
 def _collect_all_docs(

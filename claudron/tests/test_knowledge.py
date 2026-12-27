@@ -172,7 +172,7 @@ class TestScoring:
         assert "deploy checklist" in top.doc.title.lower()
         # Tokens accumulate across match types (#219)
         assert top.match_type == "title"
-        assert top.score == 200
+        assert top.score == 110  # average of 80 (checklist) and 140 (deploy)
 
     def test_lookup_in_shared_vault(self, shared_vault: Path):
         """Lookup works in vaults using shared/ instead of _shared/."""
@@ -510,8 +510,8 @@ class TestSchemaVersion:
 
 
 class TestWordBoundary:
-    def test_word_boundary_bonus(self, vault_dir: Path):
-        """Full-word substring matches score higher than partial-word matches."""
+    def test_word_boundary_required(self, vault_dir: Path):
+        """Partial words in titles, filenames and bodies do not match."""
         (vault_dir / "_shared" / "knowledge" / "auth-guide.md").write_text(
             dedent("""\
             ---
@@ -537,9 +537,7 @@ class TestWordBoundary:
         auth_guide = [r for r in results if r.doc.title == "Auth Guide"]
         auth_methods = [r for r in results if r.doc.title == "Authentication Methods"]
         assert len(auth_guide) >= 1
-        assert len(auth_methods) >= 1
-        # "auth" is a full word in "Auth Guide" but a prefix in "Authentication Methods"
-        assert auth_guide[0].score > auth_methods[0].score
+        assert not auth_methods
 
 
 class TestMultiWordAccumulation:
@@ -629,3 +627,78 @@ class TestGhostEntries:
         index = ensure_index(vault)
         paths = [e["path"] for e in index["entries"]]
         assert rel not in paths, f"ghost entry survived deletion: {rel}"
+
+
+class TestRetrievalPrecision:
+    def test_project_names_and_stopwords(self, empty_vault):
+        from claudron.session import recall
+
+        base = empty_vault / "_shared/knowledge"
+        for name, title in (("rapid", "Rapid prototyping"), ("happy", "Happy path"),
+                            ("token", "Token rotation"), ("guide", "How to write")):
+            (base / f"{name}.md").write_text(
+                f"---\ntitle: {title}\nmaturity: verified\ntags: [rapid, happy]\n---\n## {title}\n"
+            )
+        vault = detect(empty_vault)
+        for query in ("api", "app", "how to"):
+            assert recall(vault, project=query)["notes"] == []
+            assert lookup(query, vault) == []
+
+    def test_deploy_found_in_body(self, empty_vault):
+        base = empty_vault / "_shared/knowledge"
+        (base / "token.md").write_text("---\ntitle: Token rotation\n---\nRotate monthly.")
+        (base / "rapid.md").write_text("---\ntitle: Rapid prototyping\n---\nTimebox spikes.")
+        (base / "rollback.md").write_text("---\ntitle: Rollback procedure\n---\nTo deploy, deploy again.")
+        results = lookup("how to deploy", detect(empty_vault))
+        assert [r.doc.title for r in results] == ["Rollback procedure"]
+
+    def test_explicit_names_and_full_words(self, empty_vault):
+        base = empty_vault / "_shared/knowledge"
+        (base / "api_guide.md").write_text("---\ntitle: Go\naliases: [The, AI]\n---\n")
+        vault = detect(empty_vault)
+        for query, kind in (("Go", "title"), ("the", "alias"), ("AI", "alias"),
+                            ("api", "filename"), ("_shared/knowledge/api_guide.md", "filename")):
+            hit, = lookup(query, vault, tier_b=False)
+            assert hit.match_type == kind
+
+    def test_rare_terms_rank_first_and_repetition_does_not_saturate(self, empty_vault):
+        base = empty_vault / "_shared/knowledge"
+        for name, title in (("b", "Common"), ("a", "Common"), ("c", "Distinctive")):
+            (base / f"{name}.md").write_text(f"---\ntitle: {title}\n---\n")
+        vault = detect(empty_vault)
+        hits = lookup("common distinctive", vault)
+        assert [r.doc.source_path.stem for r in hits] == ["c", "a", "b"]
+        assert hits[0].score > hits[1].score
+        assert hits == lookup("common common distinctive", vault)
+
+    def test_limit_bounds_index_reads_and_preserves_review_order(self, empty_vault, monkeypatch):
+        from claudron import knowledge
+
+        base = empty_vault / "_shared/knowledge"
+        for i in range(12):
+            maturity = "verified" if i == 11 else "draft"
+            (base / f"{i}.md").write_text(f"---\ntitle: Atlas {i}\nmaturity: {maturity}\n---\n")
+        vault = detect(empty_vault)
+        build_index(vault)
+        opened = []
+        parse = knowledge._parse_doc
+
+        def count(path, tier):
+            opened.append(path)
+            return parse(path, tier)
+
+        monkeypatch.setattr(knowledge, "_parse_doc", count)
+        assert lookup("atlas", vault, limit=1)[0].doc.title == "Atlas 11"
+        assert len(opened) <= 2
+
+    def test_live_demotions_do_not_hide_reviewed_matches(self, empty_vault):
+        base = empty_vault / "_shared/knowledge"
+        for name in "abc":
+            (base / f"{name}.md").write_text(f"---\ntitle: Atlas {name}\nmaturity: verified\n---\n")
+        vault = detect(empty_vault)
+        build_index(vault)
+        assert lookup("atlas", vault, limit=1)[0].doc.title == "Atlas a"
+        for name in "ab":
+            path = base / f"{name}.md"
+            path.write_text(path.read_text().replace("verified", "draft"))
+        assert lookup("atlas", vault, limit=1)[0].doc.title == "Atlas c"
