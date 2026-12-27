@@ -16,7 +16,7 @@ import re
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
-from typing import NamedTuple
+from typing import Iterator, NamedTuple
 
 from .locking import VaultLockTimeout, atomic_write_text, vault_write_lock
 from .schema import (
@@ -25,6 +25,7 @@ from .schema import (
     _as_str_list,
     content_fingerprint,
     has_conflict_markers,
+    is_person_note,
     ladder_index,
     slugify,
     trust_class,
@@ -195,11 +196,24 @@ def index_entry(fm: dict, body: str, md: Path, tier: str, vault_root: Path) -> d
 
 
 def _relation_targets(value: object) -> list[str]:
-    """A relation field's targets. An unquoted ``[[Target]]`` (the Obsidian habit) parses as a nested
-    list: one level is flattened, so it indexes as ``Target``, never as ``"['Target']"``."""
-    items = value if isinstance(value, list) else ([value] if value else [])
-    flat = [x for item in items for x in (item if isinstance(item, list) else [item])]
-    return [t for t in (_link_target(str(x)) for x in flat if x is not None) if t]
+    """A relation's wikilink targets (SCHEMA.md §Where a note goes), brackets and label stripped.
+    An unquoted ``[[Target]]`` parses as a nested list, in a block list too: it indexes as
+    ``Target``, never as ``"['Target']"``."""
+    return [target for target, _linked in _relation_values(value)]
+
+
+def _relation_values(value: object, depth: int = 0) -> Iterator[tuple[str, bool]]:
+    """``(target, written_as_link)`` for each name a relation field gives. A link is ``[[x]]``,
+    quoted or not; YAML reads an unquoted one as a list inside a list."""
+    if isinstance(value, list):
+        # A block list of unquoted links is three lists deep. A YAML alias can nest without end.
+        if depth < 3:
+            for item in value:
+                yield from _relation_values(item, depth + 1)
+    elif value is not None and (depth or value):
+        text = str(value).strip()
+        if target := _link_target(text):
+            yield target, depth > 1 or (text.startswith("[[") and text.endswith("]]"))
 
 
 def _link_target(value: str) -> str:
@@ -882,47 +896,80 @@ def resolve_note_ref(
     return ref_norm if any(str(e.get("path")) == ref_norm for e in entries) else None
 
 
-def _note_body(vault: "Vault", rel_path: str) -> str:
-    """Body of a vault-relative note, or ``""`` on any read error / quarantine.
+def _read_note_parts(vault: "Vault", rel_path: str) -> tuple[dict, str]:
+    """Header and body of a vault-relative note, empty on any read error / quarantine.
     Quarantined (conflict-marker) notes are not part of the graph, matching the
     index build."""
     try:
         text = (vault.root / rel_path).read_text()
     except OSError:
-        return ""
+        return {}, ""
     if has_conflict_markers(text):
-        return ""
-    _fm, body = parse_frontmatter(text)
-    return body
+        return {}, ""
+    return parse_frontmatter(text)
+
+
+class Edge(NamedTuple):
+    """A link from the note *src*: in its text (``relation`` is ``""``) or in a relation field."""
+
+    src: str
+    target: str  # the name as written, brackets off
+    dst: str | None  # None: no note has that name
+    relation: str
 
 
 def build_edges(
     vault: "Vault", *, entries: list[dict] | None = None
-) -> tuple[list[tuple[str, str, str | None]], list[dict]]:
-    """Every wikilink edge in the vault as ``(src, target, dst)``, plus the index
+) -> tuple[list[Edge], list[dict]]:
+    """Every outgoing link: ``(edges, entries)``, *entries* being the index
     entries the edges were built from — returned together so a caller
     (``related``, ``link_report``) reuses one ``ensure_index`` snapshot instead of
-    loading the index twice. src/dst are vault-relative note paths, target is the
-    raw ``[[text]]``, dst is ``None`` for an unresolved link (a wanted-but-unwritten
-    note).
+    loading the index twice. src/dst are vault-relative note paths, dst is
+    ``None`` for an unresolved link (a wanted-but-unwritten note). A note's text
+    links come before the links of its relation fields.
 
-    Reads each indexed note's body once and resolves against a single shared
-    resolution index — O(N), which is the exact work the deferred SQLite ``edges``
-    table will cache; the graph API here computes it on demand (E4 scale bet).
-    Pass *entries* to reuse an index snapshot the caller already loaded (so a
-    command doesn't load the index twice)."""
+    Reads each indexed note once, header and body, and resolves against a single
+    shared resolution index — O(N), which is the exact work the deferred SQLite
+    ``edges`` table will cache; the graph API here computes it on demand (E4
+    scale bet). Pass *entries* to reuse an index snapshot the caller already
+    loaded (so a command doesn't load the index twice)."""
     if entries is None:
         entries = ensure_index(vault).get("entries", [])
     index = build_resolution_index(entries)
-    edges: list[tuple[str, str, str | None]] = []
+    edges: list[Edge] = []
     for e in entries:
         rel = str(e.get("path") or "")
         if not rel:
             continue  # a pathless entry can't be a graph node — skip, don't fake one
-        for target in wikilink_targets(_note_body(vault, rel)):
+        fm, body = _read_note_parts(vault, rel)
+        for target in wikilink_targets(body):
             best = resolve_target(target, index)
-            edges.append((rel, target, best.get("path") if best else None))
+            edges.append(Edge(rel, target, best.get("path") if best else None, ""))
+        edges.extend(_relation_edges(e, fm, index))
     return edges, entries
+
+
+def _relation_edges(entry: dict, fm: dict, index: ResolutionIndex) -> Iterator[Edge]:
+    """The links a note's relation fields make.
+
+    A ``[[name]]`` that no note has is a wanted note, as in the text; a plain word that no
+    note has (``owned_by: [Ops]``) is only a word. Where either end is a person note, only
+    ``[[name]]`` counts: a plain name in text is no link either.
+    """
+    src = str(entry["path"])
+    for relation in RELATIONS:
+        seen: set[str] = set()
+        for target, linked in _relation_values(fm.get(relation)):
+            hit = resolve_target(target, index)
+            dst = str(hit.get("path")) if hit else None
+            if not linked and (
+                hit is None or is_person_note(entry, src) or is_person_note(hit, dst)
+            ):
+                continue
+            key = dst or target.lower()
+            if key not in seen:
+                seen.add(key)
+                yield Edge(src, target, dst, relation)
 
 
 def related(
@@ -931,7 +978,9 @@ def related(
 ) -> list[dict]:
     """Notes connected to *note_path* through wikilinks within *hops*.
 
-    Returns ``[{path, title, tier, direction, hops}]`` sorted by (hops, path).
+    Returns ``[{path, title, tier, direction, hops, relations, in_text}]``
+    sorted by (hops, path). ``relations`` (``[{name, direction}]``) and
+    ``in_text`` say what joins a direct neighbor; farther ones have neither.
     For a direct (hop-1) neighbor, ``direction`` is ``out`` (this note links to
     it), ``in`` (it links here), or ``both``; farther neighbors are ``N-hop``.
     Traversal is undirected so a 2-hop reaches a neighbor's neighbor either way.
@@ -947,7 +996,9 @@ def related(
     adj: dict[str, set[str]] = {}
     out_of_rel: set[str] = set()
     in_to_rel: set[str] = set()
-    for src, _t, dst in edges:
+    named: dict[str, dict[str, set[str]]] = {}  # neighbor → relation → directions
+    in_text: set[str] = set()
+    for src, _t, dst, relation in edges:
         if dst is None:
             continue
         adj.setdefault(src, set()).add(dst)
@@ -956,6 +1007,13 @@ def related(
             out_of_rel.add(dst)
         if dst == rel:
             in_to_rel.add(src)
+        if rel in (src, dst):
+            other = dst if src == rel else src
+            if relation:
+                way = "out" if src == rel else "in"
+                named.setdefault(other, {}).setdefault(relation, set()).add(way)
+            else:
+                in_text.add(other)
 
     depth_of = {rel: 0}
     frontier = [rel]
@@ -981,6 +1039,12 @@ def related(
         results.append({
             "path": path, "title": e.get("title"), "tier": e.get("tier"),
             "direction": direction, "hops": depth,
+            "relations": [
+                {"name": name, "direction": "both" if len(ways) == 2 else min(ways)}
+                for name in RELATIONS
+                if (ways := named.get(path, {}).get(name))
+            ],
+            "in_text": path in in_text,
         })
     results.sort(key=lambda r: (r["hops"], str(r["path"])))
     return results
@@ -992,15 +1056,24 @@ def link_report(vault: "Vault") -> dict:
 
     ``broken``: ``[{src, target}]``; ``orphans``: ``[path]``. Both sorted. An
     orphan is a candidate to link from a hub or to prune; a broken link is a
-    prompt to write the wanted note or fix the reference."""
+    prompt to write the wanted note or fix the reference. A broken link that a
+    relation field names also has ``relation``."""
     edges, entries = build_edges(vault)
-    broken = sorted(
-        ({"src": s, "target": t} for s, t, dst in edges if dst is None),
-        key=lambda b: (b["src"], b["target"].lower()),
-    )
+    # One row for each note and missing name, and one for each relation that names it.
+    missing: dict[tuple[str, str], tuple[str, set[str]]] = {}
+    for src, target, dst, relation in edges:
+        if dst is None:
+            _first, names = missing.setdefault((src, target.lower()), (target, set()))
+            if relation:
+                names.add(relation)
+    broken: list[dict] = []
+    for (src, _key), (target, names) in missing.items():
+        for name in sorted(names) or [""]:
+            broken.append({"src": src, "target": target, **({"relation": name} if name else {})})
+    broken.sort(key=lambda b: (b["src"], b["target"].lower(), b.get("relation", "")))
     # Inbound edges from OTHER notes only — a note's link to itself is not
     # something-links-to-it, so a self-only-linking note is still an orphan.
-    linked_to = {dst for src, _t, dst in edges if dst is not None and dst != src}
+    linked_to = {e.dst for e in edges if e.dst is not None and e.dst != e.src}
     orphans = sorted(
         p for e in entries if (p := str(e.get("path") or "")) and p not in linked_to
     )

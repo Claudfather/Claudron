@@ -34,8 +34,8 @@ class TestBuildGraph:
         assert "_shared/knowledge/a.md" in ids
         assert "_shared/knowledge/b.md" in ids
         # a resolved edge A → B
-        assert {"source": "_shared/knowledge/a.md",
-                "target": "_shared/knowledge/b.md"} in g["edges"]
+        assert ("_shared/knowledge/a.md", "_shared/knowledge/b.md") in {
+            (e["source"], e["target"]) for e in g["edges"]}
 
     def test_unresolved_link_becomes_a_ghost_node(self, tmp_path: Path):
         g = build_graph(detect(_graph_vault(tmp_path)))
