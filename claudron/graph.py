@@ -19,16 +19,18 @@ import json
 from collections import Counter
 
 from .knowledge import build_edges
+from .schema import RELATIONS
 from .vault import Vault
 
 
 def build_graph(vault: Vault) -> dict:
-    """The vault's wikilink graph as ``{nodes, edges}``.
+    """The vault's link graph as ``{nodes, edges}``.
 
     A node per indexed note (``id`` = vault-relative path, plus ``label``,
     ``tier``, ``maturity``, ``deg``), plus a **ghost** node per unresolved
-    ``[[target]]`` (a wanted-but-unwritten note). An edge per wikilink,
-    ``{source, target}`` over node ids.
+    ``[[target]]`` (a wanted-but-unwritten note). An edge per wikilink, and one
+    per pair that only a relation field joins: ``{source, target, relations,
+    in_text}`` over node ids.
     """
     edges_raw, entries = build_edges(vault)
     in_deg: Counter = Counter()
@@ -36,17 +38,38 @@ def build_graph(vault: Vault) -> dict:
     links: list[dict] = []
     ghosts: dict[str, str] = {}  # ghost id → display text
 
-    for src, target, dst in edges_raw:
-        if dst is not None:
-            links.append({"source": src, "target": dst})
-            out_deg[src] += 1
-            in_deg[dst] += 1
-        else:
-            gid = "?" + target.lower()  # unresolved → a wanted-but-unwritten note
-            ghosts[gid] = target
-            links.append({"source": src, "target": gid})
-            out_deg[src] += 1
-            in_deg[gid] += 1
+    def node_id(edge) -> str:
+        # unresolved → a wanted-but-unwritten note
+        return edge.dst if edge.dst is not None else "?" + edge.target.lower()
+
+    in_text = {(e.src, node_id(e)) for e in edges_raw if not e.relation}
+    named: dict[tuple[str, str], set[str]] = {}
+    for e in edges_raw:
+        if e.relation:
+            named.setdefault((e.src, node_id(e)), set()).add(e.relation)
+
+    related_only: set[tuple[str, str]] = set()  # pairs already drawn from a relation
+    for e in edges_raw:
+        pair = (e.src, node_id(e))
+        if e.relation:
+            if pair in in_text or pair in related_only:
+                continue  # one edge for the pair
+            related_only.add(pair)
+        if e.dst is None:
+            if e.relation:
+                ghosts.setdefault(pair[1], e.target)
+            else:
+                ghosts[pair[1]] = e.target
+        links.append({
+            "source": pair[0], "target": pair[1],
+            "relations": [
+                {"name": name, "direction": "out"}
+                for name in RELATIONS if name in named.get(pair, ())
+            ],
+            "in_text": pair in in_text,
+        })
+        out_deg[pair[0]] += 1
+        in_deg[pair[1]] += 1
 
     nodes: list[dict] = []
     for e in entries:

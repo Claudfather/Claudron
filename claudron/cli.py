@@ -52,6 +52,7 @@ from .knowledge import (
     ensure_index,
     link_report,
     load_index,
+    refresh_index,
     lookup,
     related,
     resolve_note_ref,
@@ -470,7 +471,12 @@ def cmd_related(args) -> int:
               file=sys.stderr)
         return 0
     for h in hits:
-        print(f"  {h['direction']:>5s}  {h['title'] or '?':<40s} {h['path']}")
+        # A relation's own direction is said only where the row's "both" does not tell it.
+        named = ", ".join(
+            r["name"] if r["direction"] == h["direction"] else f"{r['name']} {r['direction']}"
+            for r in h["relations"])
+        print(f"  {h['direction']:>5s}  {h['title'] or '?':<40s} {h['path']}"
+              + (f"  ({named})" if named else ""))
     return 0
 
 
@@ -491,7 +497,8 @@ def cmd_links(args) -> int:
         if report["broken"]:
             print(f"broken links ({len(report['broken'])}):")
             for b in report["broken"]:
-                print(f"  [[{b['target']}]]  ← {b['src']}")
+                named = f"  ({b['relation']})" if "relation" in b else ""
+                print(f"  [[{b['target']}]]  ← {b['src']}{named}")
         else:
             print("broken links: none")
     if show_orphans:
@@ -674,7 +681,7 @@ def cmd_index(args) -> int:
         count = len(idx.get("entries", []))
         msg = f"index up to date ({count} entries)"
     else:
-        idx, rebuilt = build_index(vault), True
+        idx, rebuilt = (build_index(vault) if args.full else refresh_index(vault)), True
         count = len(idx.get("entries", []))
         msg = f"indexed {count} docs"
 

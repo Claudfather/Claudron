@@ -21,7 +21,7 @@ from datetime import date
 from pathlib import Path
 
 from .engine import ScopeError, _commit_after
-from .knowledge import ensure_index, write_index
+from .knowledge import ensure_index, record_index_write, write_index
 from .locking import atomic_write_text, vault_write_lock
 from .schema import (
     MATURITY_VALUES,
@@ -125,10 +125,11 @@ def promote(
         atomic_write_text(note_path, text)
 
         # Refresh the entry's maturity so ranking + the status metric see it
-        # without a full rebuild (write index.json last — mtime ≥ the note's).
+        # without reparsing the note.
         for entry in index.get("entries", []):
             if entry.get("path") == rel:
                 entry["maturity"] = to_maturity
+                record_index_write(index, entry, note_path, text)
                 break
         write_index(vault, index)
         # Committed like every door's write (#157: durable on return). Uncommitted, a promotion sat in the

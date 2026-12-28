@@ -3,8 +3,8 @@
 `sync` is a thin, explicit git wrapper: commit what the write door staged, integrate
 the upstream, push. Integration never rewrites the live tree: a behind
 clone fast-forwards, a diverged one is rebased in a throwaway worktree and
-the live tree moves only once, by `reset --keep`, to the finished tip
-(#158; unconditional since #193). A conflict or a kill is reported by path
+the live tree moves only once, under Git's ref locks, to the finished tip
+(#158; unconditional since #193). A replay conflict or kill is reported
 and leaves the live tree byte-identical — no markers, nothing half-checked-
 out. Only fully derived navigation is regenerated (#181). Notes that arrive
 CARRYING markers are quarantined (excluded from index/lookup/recall —
@@ -25,15 +25,19 @@ from __future__ import annotations
 import json
 import locale
 import os
+import re
+import shlex
 import shutil
 import signal
 import socket
 import stat
 import tempfile
 import subprocess
+import sys
 import time
 import unicodedata
 from collections.abc import Sequence
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -173,30 +177,38 @@ def _signal_group(pid: int, sig: int) -> bool:
     return True
 
 
-def _run_command(argv: list[str], *, timeout: float | None, text: bool = False,
-                 stderr: int = subprocess.PIPE, env: dict | None = None) -> subprocess.CompletedProcess:
-    """Supervise the hook's whole Git process group, including filters and hooks."""
-    if os.name != "posix" or _sync_deadline.get() is None:
-        return subprocess.run(argv, stdout=subprocess.PIPE, stderr=stderr, text=text,
-                              timeout=timeout, env=env)
+def _stop_git(process: subprocess.Popen) -> None:
+    if os.name != "posix":
+        process.kill()
+        process.wait(timeout=_TERMINATION_GRACE)
+        return
+    # Keep the leader unreaped while signalling its group. Git can release
+    # index.lock in its TERM handler even if a filter ignores that signal.
+    if _signal_group(process.pid, signal.SIGTERM):
+        time.sleep(_TERMINATION_GRACE)
+        _signal_group(process.pid, signal.SIGKILL)
+    reap_by = time.monotonic() + _TERMINATION_GRACE
+    process.wait(timeout=_TERMINATION_GRACE)
+    # The leader may exit ahead of its children. Give the kernel time to
+    # release their descriptors before releasing the vault's writer lock.
+    while time.monotonic() < reap_by and _signal_group(process.pid, 0):
+        time.sleep(0.01)
 
-    process = subprocess.Popen(argv, start_new_session=True, env=env,
-                               stdout=subprocess.PIPE, stderr=stderr, text=text)
+
+def _run_command(argv: list[str], *, timeout: float | None, text: bool = False,
+                 stderr: int = subprocess.PIPE, env: dict | None = None,
+                 supervise: bool = False) -> subprocess.CompletedProcess:
+    """Supervise the hook's whole Git process group, including filters and hooks."""
+    if os.name != "posix" or (not supervise and _sync_deadline.get() is None):
+        return subprocess.run(argv, stdout=subprocess.PIPE, stderr=stderr, text=text, timeout=timeout, env=env)
+
+    process = subprocess.Popen(argv, start_new_session=True,
+                               stdout=subprocess.PIPE, stderr=stderr, text=text, env=env)
     try:
         # Process creation also spends the shared budget.
         stdout, errors = process.communicate(timeout=_remaining(timeout))
     except BaseException:
-        # Keep the leader unreaped while signalling its group. Git can release
-        # index.lock in its TERM handler even if a filter ignores that signal.
-        if _signal_group(process.pid, signal.SIGTERM):
-            time.sleep(_TERMINATION_GRACE)
-            _signal_group(process.pid, signal.SIGKILL)
-        reap_by = time.monotonic() + _TERMINATION_GRACE
-        process.wait(timeout=_TERMINATION_GRACE)
-        # The leader may exit ahead of its children. Give the kernel time to
-        # release their descriptors before releasing the vault's writer lock.
-        while time.monotonic() < reap_by and _signal_group(process.pid, 0):
-            time.sleep(0.01)
+        _stop_git(process)
         raise
     finally:
         process.stdout.close()
@@ -262,12 +274,12 @@ def _line_ends(text: str) -> str:
 
 
 def run_git(root: Path, *args: str, timeout: float | None = None,
-            stdout_is_data: bool = True) -> subprocess.CompletedProcess:
+            stdout_is_data: bool = True, index_file: Path | None = None,
+            replay_hooks: Path | None = None,
+            checkout: tuple[os.stat_result, Path] | None = None) -> subprocess.CompletedProcess:
     """The package git invoker: guarded subprocess with SyncError-typed
-    environment failures (git missing/not executable, timeouts). Every
-    *vault-scoped* git call goes through this — the one deliberate
-    exception is cli._derive_owner's global `git config` lookup, which
-    must not receive `-C root` and carries its own guard.
+    environment failures (git missing/not executable, timeouts). Interactive
+    ref transactions use their own bounded subprocess in _ref_transaction.
 
     A `commit` on a host with no configured git identity gets a fallback
     identity injected (:data:`_FALLBACK_IDENTITY`) so the engine's commits
@@ -299,17 +311,46 @@ def run_git(root: Path, *args: str, timeout: float | None = None,
     prefix: list[str] = []
     if args and args[0] in _WRITES_COMMITS and not _has_git_identity(root):
         prefix = list(_FALLBACK_IDENTITY)
+    if args[:2] == ("worktree", "add"):
+        prefix.extend(("-c", "core.logAllRefUpdates=true"))
+    if args and args[0] == "rebase":
+        # A user's rebase.updateRefs=true would move other local branches
+        # pointing at commits replayed even in a detached worktree.
+        prefix.extend(("-c", "rebase.updateRefs=false", "-c", "core.logAllRefUpdates=true"))
+    if replay_hooks is not None:
+        if args[:1] not in (("rebase",), ("commit",)):
+            raise ValueError("protected replay mode requires rebase or commit")
+        prefix.extend(("-c", f"core.hooksPath={replay_hooks}"))
+    env = None
+    if index_file is not None:
+        env = {**os.environ, "GIT_INDEX_FILE": str(index_file)}
+    elif args[:1] == ("rebase",):
+        env = {**os.environ, "GIT_REFLOG_ACTION": root.name}
+        if args == ("rebase", "--continue"):
+            env["GIT_EDITOR"] = ":"
+    elif replay_hooks is not None and args[:1] == ("commit",):
+        env = {**os.environ, "GIT_REFLOG_ACTION": root.name + " (navigation)"}
     nul = "-z" in (args[:args.index("--")] if "--" in args else args)
+    argv = ["git", "-C", str(root), *prefix, *_literal_paths(args)]
+    if checkout is not None:
+        # Bind cleanup to the verified directory in the child. Re-resolving
+        # the pathname in Git could target a replacement checkout. Never
+        # change the caller's working directory or use preexec_fn in threads.
+        expected, admin = checkout
+        argv = [sys.executable, "-I", "-S", "-c", _IN_CHECKOUT, str(root),
+                str(expected.st_dev), str(expected.st_ino), str(admin),
+                *prefix, *_literal_paths(args)]
     try:
         out = _run_command(
-            ["git", "-C", str(root), *prefix, *_literal_paths(args)],
+            argv,
             timeout=_remaining(timeout),
-            # Keep the original replay message without opening an editor.
-            env={**os.environ, "GIT_EDITOR": ":"} if args == ("rebase", "--continue") else None,
+            supervise=(args[:1] == ("rebase",) or replay_hooks is not None) and timeout is not None,
+            env=env,
         )
     except (FileNotFoundError, PermissionError) as exc:
         raise SyncError(f"git is unavailable: {exc}") from exc
     except subprocess.TimeoutExpired as exc:
+        _remaining()  # Preserve the shared hook deadline when this call spent the last of it.
         raise SyncTimeout(f"git {' '.join(args)} timed out") from exc
     if nul:
         out.stdout = os.fsdecode(out.stdout)
@@ -354,6 +395,9 @@ def _interrupted_state(root: Path, git_dir: Path | None, t: float) -> str | None
     in this module could see it.
     """
     if git_dir is not None:
+        if (git_dir / "claudron-index-pending").exists():
+            return ("interrupted index publication: inspect HEAD, index and "
+                    "index.lock before clearing claudron-index-pending")
         for marker, what in (
             ("rebase-merge", "a rebase is stopped part-way"),
             ("rebase-apply", "a rebase or `git am` is stopped part-way"),
@@ -365,6 +409,13 @@ def _interrupted_state(root: Path, git_dir: Path | None, t: float) -> str | None
                timeout=t).returncode != 0:
         return "HEAD is detached"
     return None
+
+
+def _sync_interruption(root: Path, git_dir: Path, t: float) -> str | None:
+    """Sync must also leave a staged cherry-pick or revert for its operator."""
+    from .runs import _stopped_pick
+
+    return _interrupted_state(root, git_dir, t) or _stopped_pick(git_dir)
 
 
 REBASE_MARKERS = ("rebase-merge", "rebase-apply")
@@ -515,7 +566,14 @@ def _is_bootstrap(default: str | None, alone: bool) -> bool:
     return default is None and alone
 
 
-def _refuse_off_default(root: Path, t: float, allow: str | None) -> str | None:
+def _branch_ref(root: Path, t: float) -> str:
+    head = run_git(root, "symbolic-ref", "--quiet", "HEAD", timeout=t)
+    ref = head.stdout.removesuffix("\n")
+    return ref if not head.returncode and ref.startswith("refs/heads/") else ""
+
+
+def _refuse_off_default(root: Path, t: float, allow: str | None,
+                        ref: str | None = None) -> str | None:
     """Refusal text when HEAD is not the default branch, or None.
 
     A clone left on a side branch is the state where captures look durable in
@@ -523,15 +581,13 @@ def _refuse_off_default(root: Path, t: float, allow: str | None) -> str | None:
     issue, 59 commits accrued there and 53 reached no remote at all. Refusing
     costs one message; not refusing cost six weeks of invisible divergence.
 
-    Answering "I cannot tell which branch I am on" is NOT a refusal: a detached
-    HEAD is already caught by ``_interrupted_state`` upstream of this, and
-    inventing a second refusal for it here would fire on states this check has
-    no opinion about.
+    Keep the full ref that passed the gate for integration and push.
     """
-    head = run_git(root, "symbolic-ref", "--quiet", "--short", "HEAD", timeout=t)
-    if head.returncode != 0 or not head.stdout.strip():
-        return None
-    current = head.stdout.strip()
+    if ref is None:
+        ref = _branch_ref(root, t)
+    if not ref:
+        return "refusing to sync: could not resolve the checked-out branch"
+    current = ref.removeprefix("refs/heads/")
     if allow is not None and allow == current:
         return None
     default = _default_branch(root, t)
@@ -764,10 +820,10 @@ def _unstage(root: Path, paths: list[str], t: float) -> subprocess.CompletedProc
     return run_git(root, "rm", "--cached", "-q", "--", *paths, timeout=t)
 
 
-def _outgoing_secret_names(root: Path, t: float) -> list[str] | None:
+def _outgoing_secret_names(root: Path, t: float, tip: str) -> list[str] | None:
     """Secret-shaped file names that commits not yet on the remote add or change; None if unreadable."""
     out = run_git(root, "log", "--format=", "--name-only", "--no-renames", "--diff-filter=AMT", "-z",
-                  "HEAD", "--not", "--remotes=origin", timeout=t)
+                  tip, "--not", "--remotes=origin", timeout=t)
     if out.returncode != 0:
         return None
     paths = {name.strip("\n") for name in out.stdout.split("\0") if name.strip()}
@@ -1073,9 +1129,17 @@ def _navigation_for_replay(wt: Path, paths: list[str], t: float, *,
     return rendered
 
 
-def _finish_navigation_replay(wt: Path, t: float) -> list[str] | None:
+def _finish_navigation_replay(wt: Path, t: float, *, hooks: Path,
+                              start: str) -> list[str] | None:
     """Continue only pure navigation conflicts. Return unresolved paths on failure."""
     from .locking import atomic_write_text
+
+    def owned() -> bool:
+        admin = _git_dir(wt, t)
+        tip = run_git(wt, "rev-parse", "HEAD", timeout=t).stdout.strip()
+        return (admin is not None
+                and run_git(admin, "symbolic-ref", "-q", "HEAD", timeout=t).returncode == 1
+                and _owned_history(admin, wt, start, tip, t))
 
     affected: set[str] = set()
     pending = []
@@ -1083,7 +1147,8 @@ def _finish_navigation_replay(wt: Path, t: float) -> list[str] | None:
         while True:
             diff = run_git(wt, "diff", "--name-only", "--diff-filter=U", "-z", timeout=t)
             pending = [p for p in diff.stdout.split("\0") if p]
-            if diff.returncode or not _navigation_for_replay(wt, pending, t, conflicted=True):
+            if (diff.returncode or not _navigation_for_replay(wt, pending, t, conflicted=True)
+                    or not owned()):
                 return pending
             # Keep the upstream copy only in this throwaway tree. A later
             # pick can add more notes or stop on a real conflict.
@@ -1092,20 +1157,25 @@ def _finish_navigation_replay(wt: Path, t: float) -> list[str] | None:
             if stage_paths(wt, [Path(p) for p in pending], timeout=t).returncode:
                 return pending
             affected.update(pending)
-            if not run_git(wt, "rebase", "--continue", timeout=t, stdout_is_data=False).returncode:
+            if not run_git(wt, "rebase", "--continue", timeout=t, stdout_is_data=False,
+                           replay_hooks=hooks).returncode:
                 break
 
         pending = sorted(affected)
         final = _navigation_for_replay(wt, pending, t, conflicted=False)
-        if not final:
+        if not final or not owned():
             return pending
         changed = []
         for rel, text in final.items():
             if (wt / rel).read_text(encoding="utf-8") != text:
                 atomic_write_text(wt / rel, text)
                 changed.append(rel)
-        if changed and not commit_paths(wt, changed, "sync: regenerate navigation", timeout=t).ok:
-            return pending
+        if changed:
+            if not owned() or stage_paths(wt, [Path(p) for p in changed], timeout=t).returncode:
+                return pending
+            if run_git(wt, "commit", "-q", "-m", "sync: regenerate navigation", "--", *changed,
+                       timeout=t, stdout_is_data=False, replay_hooks=hooks).returncode:
+                return pending
         # Verify what Git actually committed before the live checkout can move.
         for rel, text in final.items():
             blob = run_git(wt, "cat-file", "blob", f"HEAD:{rel}", timeout=t)
@@ -1122,56 +1192,397 @@ def _declares_reviewed(text: str) -> bool:
     return bool(fm) and is_reviewed(fm.get("maturity"))
 
 
-def _reap_integration(root: Path, wt: Path | None, branch: str | None,
-                      t: float) -> None:
-    """Remove a throwaway worktree and its temporary branch. Never raises.
+_INTEGRATION_PREFIX = ".claudron-integrate-"
+_INTEGRATION_OWNER = "claudron integration "
 
-    CALLED FROM A `finally`, ON EVERY EXIT PATH, because the paths that most need
-    it are the ones nobody planned to take — a conflict, a kill, an unexpected
-    exception. A worktree left behind on each sync is a slow leak on the SD card
-    whose failure is this estate's known outage cause, so "clean up on success"
-    is the shape that fills the disk.
 
-    Best-effort: a reap that raised would turn a reported conflict into a crash,
-    and by the time it runs the live tree is already safe.
+def _owned_history(admin: Path, wt: Path, start: str, tip: str, t: float,
+                   *, creation_only: bool = False) -> bool:
+    """Under the HEAD lock, require creation followed only by this run's replay.
+
+    A detached operator can switch back even to the exact replay result. The
+    private reflog may then be the only remaining reference to their commit.
     """
-    if wt is not None:
-        try:
-            run_git(root, "worktree", "remove", "--force", str(wt), timeout=t)
-        except SyncError:
-            pass
-        if wt.exists():
-            shutil.rmtree(wt, ignore_errors=True)
-    if branch:
-        try:
-            run_git(root, "branch", "-D", branch, timeout=t)
-        except SyncError:
-            pass
-    try:
-        run_git(root, "worktree", "prune", timeout=t)
-    except SyncError:
-        pass
+    log = run_git(admin, "reflog", "show", "--format=%H%x00%gs", "HEAD",
+                  timeout=t, stdout_is_data=False)
+    rows = log.stdout.splitlines()
+    if (log.returncode or log.stderr or not rows or rows[-1] != start + "\0"
+            or not rows[0].startswith(tip + "\0")):
+        return False
+    if creation_only:
+        return len(rows) == 1
+    return all(row.partition("\0")[2].startswith(wt.name + " (") for row in rows[:-1])
 
 
-def _prune_stale_integrations(root: Path, t: float) -> None:
-    """Sweep debris from a run that died where even the `finally` could not run —
-    a SIGKILL, a reboot, a pulled plug. Called at the START of every sync, so a
-    killed run's leftovers never accumulate across runs."""
-    try:
-        run_git(root, "worktree", "prune", timeout=t)
-        listing = run_git(root, "branch", "--list", "tmp/integrate-*", timeout=t)
-    except SyncError:
+def _forget_missing(root: Path, wt: Path, tip: str, t: float) -> None:
+    """Keep a restored checkout from acquiring a new tip during unregistration."""
+    common = run_git(root, "rev-parse", "--git-common-dir", timeout=t)
+    if common.returncode or not common.stdout.strip():
         return
-    for line in (listing.stdout or "").splitlines():
-        name = line.strip().lstrip("* ").strip()
-        if name.startswith("tmp/integrate-"):
+    # Consult the registered back-pointer, never infer a worktree ID by name.
+    records = root / common.stdout.removesuffix("\n") / "worktrees"
+    for admin in records.iterdir():
+        if admin.is_symlink() or not re.fullmatch(r"[-.a-zA-Z0-9_]+", admin.name):
+            continue
+        if (admin / "gitdir").read_bytes().rstrip(b"\n") != os.fsencode(wt / ".git"):
+            continue
+        with _ref_transaction(admin, f"verify HEAD {tip}", t) as txn:
+            if (txn is not None and (admin / "HEAD").read_text().strip() == tip
+                    and _owned_history(admin, wt, tip, tip, t, creation_only=True)):
+                _unregister_missing(admin, wt, tip, _INTEGRATION_OWNER + tip)
+        return
+
+
+def _unregister_missing(admin: Path, wt: Path, tip: str, owner: str) -> None:
+    """Retire only verified Git metadata. Never recursively remove a checkout.
+
+    A directory can reappear after any absence check. Move the registration
+    aside under its HEAD lock, then restore it if the checkout has returned.
+    Unknown administrative files are never deleted.
+    """
+    def owned(record: Path) -> bool:
+        return ((record / "gitdir").read_bytes().rstrip(b"\n") == os.fsencode(wt / ".git")
+                and (record / "HEAD").read_bytes().strip() == tip.encode()
+                and (record / "locked").read_bytes().strip() == owner.encode())
+
+    if not owned(admin):
+        return
+    try:
+        wt.lstat()
+        return
+    except FileNotFoundError:
+        pass
+    retired = Path(tempfile.mkdtemp(prefix="claudron-retired-", dir=admin.parent.parent))
+    record = retired / "registration"
+    try:
+        admin.rename(record)
+        confirmed = False
+        try:
             try:
-                run_git(root, "branch", "-D", name, timeout=t)
-            except SyncError:
-                pass
+                wt.lstat()
+            except FileNotFoundError:
+                confirmed = owned(record)
+        finally:
+            if not confirmed:
+                record.rename(admin)
+        if confirmed:
+            for name in ("HEAD", "HEAD.lock", "ORIG_HEAD", "index", "gitdir", "commondir",
+                         "locked", "COMMIT_EDITMSG", "AUTO_MERGE", "REBASE_HEAD"):
+                (record / name).unlink(missing_ok=True)
+            logs = record / "logs"
+            if logs.is_dir() and not logs.is_symlink():
+                (logs / "HEAD").unlink(missing_ok=True)
+                logs.rmdir()
+            record.rmdir()
+    finally:
+        retired.rmdir()
 
 
-def _integrate_in_worktree(root: Path, t: float) -> tuple[bool, str, list[str]]:
+_IN_CHECKOUT = """
+import os, sys
+path, dev, ino, admin = sys.argv[1:5]
+os.chdir(path)
+here = os.stat(".")
+if (here.st_dev, here.st_ino) != (int(dev), int(ino)):
+    sys.exit(1)
+os.execvp("git", ["git", "--git-dir=" + admin, "--work-tree=.", *sys.argv[5:]])
+"""
+
+
+def _retire_clean(root: Path, wt: Path, tip: str, start: str, t: float) -> None:
+    """Remove tracked files only. Git's recursive removal also deletes ignored files."""
+    original = wt.lstat()
+    link = wt / ".git"
+    if not stat.S_ISREG(link.lstat().st_mode):
+        return
+    data = link.read_bytes()
+    admin = _git_dir(wt, t)
+    common = run_git(root, "rev-parse", "--git-common-dir", timeout=t)
+    if (admin is None or admin.is_symlink() or common.returncode
+            or admin.parent != root / common.stdout.removesuffix("\n") / "worktrees"
+            or data != b"gitdir: " + os.fsencode(admin) + b"\n"
+            or (admin / "gitdir").read_bytes().rstrip(b"\n") != os.fsencode(link)):
+        return
+    with _ref_transaction(wt, f"verify HEAD {tip}", t) as txn:
+        if txn is None or run_git(wt, "symbolic-ref", "-q", "HEAD", timeout=t).returncode != 1:
+            return
+        if not _owned_history(admin, wt, start, tip, t):
+            return
+        dirty = run_git(wt, "status", "--porcelain", "--ignored", "-z", timeout=t)
+        if dirty.returncode or dirty.stdout or link.read_bytes() != data:
+            return
+        if os.name != "posix":
+            return  # No directory-relative unlink on this platform.
+        fd = os.open(wt, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            if not os.path.samestat(original, os.fstat(fd)):
+                return
+            if run_git(wt, "rm", "-qr", "--ignore-unmatch", "--", ".", timeout=t,
+                       checkout=(original, admin)).returncode:
+                return
+            if (os.listdir(fd) != [".git"] or not os.path.samestat(original, wt.lstat())
+                    or link.read_bytes() != data):
+                return
+            os.unlink(".git", dir_fd=fd)
+            try:
+                wt.rmdir()
+            except OSError:
+                # Never replace a new link or restore it in a replacement directory.
+                with os.fdopen(os.open(".git", os.O_WRONLY | os.O_CREAT | os.O_EXCL,
+                                       0o600, dir_fd=fd), "wb") as restore:
+                    restore.write(data)
+                return
+        finally:
+            os.close(fd)
+        _unregister_missing(admin, wt, tip, _INTEGRATION_OWNER + start)
+
+
+def _reap_integrations(root: Path, t: float, *, current: Path | None = None,
+                       start: str = "", replayed: str = "") -> None:
+    """Remove only our detached worktree or an unchanged, vanished predecessor.
+
+    Git records the owner and starting tip at creation. A name alone proves
+    nothing. Never prune other worktrees or delete a shared branch (#271).
+    """
+    try:
+        listing = run_git(root, "worktree", "list", "--porcelain", "-z", timeout=t)
+        if listing.returncode or listing.stderr or not listing.stdout.endswith("\0\0"):
+            return
+        records = listing.stdout[:-2].split("\0\0")
+        root = root.resolve()
+        if not any(row.startswith(f"worktree {root}\0") for row in records):
+            return  # Git found an ancestor repository.
+        for row in records:
+            fields = row.split("\0")
+            if len(fields) != 4 or fields[2] != "detached":
+                continue
+            location, head, _, owner = fields
+            if not location.startswith("worktree ") or not head.startswith("HEAD "):
+                continue
+            wt = Path(location.removeprefix("worktree "))
+            if wt.parent != root.parent or not wt.name.startswith(_INTEGRATION_PREFIX):
+                continue
+            tip = head.removeprefix("HEAD ")
+            if not re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", tip) or not tip.strip("0"):
+                continue
+            if owner != f"locked {_INTEGRATION_OWNER}{start or tip}":
+                continue
+            if current is None:
+                # A missing directory is positive evidence of inactivity.
+                # A failed stat, an existing symlink or a moved tip is not.
+                try:
+                    wt.lstat()
+                except FileNotFoundError:
+                    _forget_missing(root, wt, tip, t)
+                continue
+            if wt != current or (replayed and tip != replayed):
+                continue
+            _retire_clean(root, wt, tip, start, t)
+    except (SyncError, OSError):
+        pass  # Cleanup must never mask an integration failure.
+
+
+def _live_head(root: Path, t: float) -> tuple[str, str]:
+    """Resolve the commit through the exact branch, never a second read of HEAD."""
+    branch = _branch_ref(root, t)
+    if not branch:
+        return "", ""
+    head = run_git(root, "show-ref", "--verify", "--hash", branch, timeout=t)
+    return ("", "") if head.returncode else (head.stdout.strip(), branch)
+
+
+
+@contextmanager
+def _ref_transaction(root: Path, commands: str, t: float):
+    """Keep Git's locks until the caller commits. Explicit start makes EOF abort."""
+    argv = ["git", "-C", str(root), "update-ref", "--stdin", "-m", "claudron sync"]
+    _remaining()
+    with subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          stderr=subprocess.DEVNULL, start_new_session=os.name == "posix") as txn:
+        try:
+            txn.stdin.write(f"start\n{commands}\nprepare\n".encode())
+            txn.stdin.flush()
+            # A reference-transaction hook can stall even before prepare replies.
+            expected = b"start: ok\nprepare: ok\n"
+            with ThreadPoolExecutor(max_workers=1) as reader:
+                reply = reader.submit(txn.stdout.read, len(expected))
+                try:
+                    prepared = reply.result(timeout=_remaining(t))
+                except BaseException:
+                    _stop_git(txn)
+                    raise
+            if prepared != expected:
+                yield None
+                return
+            yield txn
+            if txn.poll() is None:
+                txn.communicate(b"abort\n", timeout=_remaining(t))
+        except (FutureTimeout, subprocess.TimeoutExpired) as exc:
+            raise SyncTimeout("Git ref transaction timed out") from exc
+        except OSError as exc:
+            raise SyncError(f"could not update Git refs: {exc}") from exc
+        finally:
+            if txn.poll() is None:
+                _stop_git(txn)
+
+
+def _advance_live(root: Path, start: str, branch: str, tip: str, t: float) -> str:
+    """Hold the index and ref locks from verification through publication.
+
+    Checkout can write the index before it tries to lock HEAD. Use Git's
+    index.lock as our alternate index and install it only on success.
+    """
+    if not all(re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", x) for x in (start, tip)):
+        return "could not resolve the integration commits"
+    path = run_git(root, "rev-parse", "--git-path", "index", timeout=t)
+    if path.returncode or not path.stdout.strip():
+        return "could not locate the Git index"
+    index = root / path.stdout.removesuffix("\n")
+    git_dir = _git_dir(root, t)
+    if git_dir is None or index != git_dir / "index":
+        return "refusing to integrate with an alternate Git index"
+    lock = index.with_name(index.name + ".lock")
+    commands = f"update HEAD {tip} {start}\noption no-deref\nupdate ORIG_HEAD {start}"
+    try:
+        handle = lock.open("xb")
+    except OSError as exc:
+        return f"could not lock the Git index: {exc}"
+    pending = index.with_name("claudron-index-pending")
+    publishing = False
+    installed = False
+    try:
+        with handle, index.open("rb") as source:
+            shutil.copyfileobj(source, handle)
+        with _ref_transaction(root, commands, t) as txn:
+            if _live_head(root, t) != (start, branch):
+                return "refusing to move the live tree: HEAD changed during integration"
+            if txn is None:
+                return "could not lock the live branch for integration"
+            # A merge may have started during fetch without changing HEAD.
+            interrupted = _sync_interruption(root, git_dir, t)
+            if interrupted:
+                return f"refusing to integrate: {interrupted}"
+            # Refuse ordinary overlapping edits before creating a recovery
+            # marker. Even the first write of the real checkout can be interrupted.
+            preview = run_git(root, "read-tree", "-n", "-m", "-u", start, tip,
+                              timeout=t, index_file=lock)
+            if preview.returncode:
+                return f"live update refused: {preview.stderr.strip()[:200]}"
+            with pending.open("x") as marker:
+                marker.write(f"{branch} {start} {tip}\n")
+            checkout = run_git(root, "read-tree", "-m", "-u", start, tip, timeout=t,
+                               index_file=lock)
+            if checkout.returncode:
+                return f"live update refused: {checkout.stderr.strip()[:200]}; inspect claudron-index-pending"
+            publishing = True
+            answer, _ = txn.communicate(b"commit\n", timeout=_remaining(t))
+            if txn.returncode or answer != b"commit: ok\n":
+                return "could not finish integration; check git status before retrying"
+    except OSError as exc:
+        return f"could not update the Git index; check git status: {exc}"
+    finally:
+        if publishing:
+            # Git releases its locks before the committed hook. Reacquire
+            # them even on success. A timeout may also have published the ref.
+            with _ref_transaction(root, f"verify HEAD {tip}", t) as guard:
+                if guard is not None and _live_head(root, t) == (tip, branch):
+                    try:
+                        os.replace(lock, index)
+                        pending.unlink()
+                        installed = True
+                    except OSError as exc:
+                        raise SyncError(f"interrupted index publication: {exc}") from exc
+        else:
+            lock.unlink(missing_ok=True)
+    return "" if installed else "HEAD changed during integration; inspect claudron-index-pending"
+
+
+def _upstream(root: Path, authorized: str, t: float) -> tuple[str, str, str] | None:
+    """Read tracking and fetch refs from the branch that passed the gate."""
+    fmt = "%(upstream)%00%(upstream:remotename)%00%(upstream:remoteref)"
+    out = run_git(root, "for-each-ref", f"--format={fmt}", authorized, timeout=t)
+    if out.returncode:
+        raise SyncError("could not read the authorized branch's upstream")
+    if not out.stdout or out.stdout == "\0\0\n":
+        return None
+    parts = out.stdout.removesuffix("\n").split("\0")
+    if len(parts) != 3:
+        raise SyncError("ambiguous tracking information for the authorized branch")
+    ref, remote, target = parts
+    if not ref or not remote or not target.startswith("refs/heads/"):
+        raise SyncError("could not resolve the upstream branch and remote")
+    return ref, remote, target.removeprefix("refs/heads/")
+
+
+@contextmanager
+def _replay_hooks(wt: Path, t: float):
+    """Veto branch updates from the sequencer, including a newly attached HEAD.
+
+    A checkout between picks can attach an operator branch while replay is
+    running. Only the replay process uses this hook directory. Keep the
+    repository's existing hooks and forward allowed transactions unchanged.
+    """
+    hooks = run_git(wt, "rev-parse", "--path-format=absolute", "--git-path", "hooks", timeout=t)
+    original = Path(hooks.stdout.removesuffix("\n"))
+    if hooks.returncode or not original.is_absolute():
+        raise SyncError("could not resolve the replay hooks")
+    with tempfile.TemporaryDirectory(prefix="claudron-replay-") as directory:
+        private = Path(directory)
+        guard = private / "reference-transaction"
+        if original.is_dir():
+            for hook in original.iterdir():
+                if hook.name != guard.name and os.access(hook, os.X_OK) and hook.is_file():
+                    # Execute the original path so hooks can find sibling files.
+                    forward = private / hook.name
+                    forward.write_text(f'#!/bin/sh\nexec {shlex.quote(str(hook))} "$@"\n')
+                    forward.chmod(0o700)
+        guard.write_text("""#!/bin/sh
+updates=$(cat) || exit 1
+if test "$1" = prepared; then
+    case "$updates" in *" refs/heads/"*) exit 1 ;; esac
+fi
+original=""" + shlex.quote(str(original / guard.name)) + """
+if test -x "$original"; then
+    printf '%s\\n' "$updates" | "$original" "$@"
+fi
+""")
+        guard.chmod(0o700)
+        if not os.access(guard, os.X_OK):
+            raise SyncError("could not protect replay against branch updates")
+        yield private
+
+
+def _retained_conflict(root: Path, start: str, up: str, t: float) -> tuple[str, list[str]] | None:
+    """Do not allocate a full checkout on every retry of the same conflict."""
+    common = run_git(root, "rev-parse", "--git-common-dir", timeout=t)
+    if common.returncode or not common.stdout.strip():
+        raise SyncError("could not inspect retained integrations")
+    records = root / common.stdout.removesuffix("\n") / "worktrees"
+    if not records.is_dir():
+        return None
+    for admin in records.iterdir():
+        try:
+            if admin.is_symlink() or not (admin / "locked").is_file():
+                continue
+            if (admin / "locked").read_bytes().strip() != (_INTEGRATION_OWNER + start).encode():
+                continue
+            replay = _rebase_marker_dir(admin)
+            if replay is None or (replay / "onto").read_bytes().strip() != up.encode():
+                continue
+            wt = Path(os.fsdecode((admin / "gitdir").read_bytes().rstrip(b"\n"))).parent
+            if (wt.parent != root.resolve().parent or not wt.name.startswith(_INTEGRATION_PREFIX)
+                    or not wt.is_dir()):
+                continue
+            diff = run_git(admin, "diff", "--cached", "--name-only", "--diff-filter=U", "-z", timeout=t)
+            if not diff.returncode and diff.stdout:
+                return wt.name, [path for path in diff.stdout.split("\0") if path]
+        except FileNotFoundError:
+            continue
+    return None
+
+
+def _integrate_in_worktree(root: Path, t: float, authorized: str,
+                            upstream: tuple[str, str, str]) -> tuple[bool, str, list[str]]:
     """Integrate the upstream WITHOUT ever rebasing the live tree (#158 phase 1).
 
     Returns ``(ok, detail, unmerged_paths)``.
@@ -1185,49 +1596,28 @@ def _integrate_in_worktree(root: Path, t: float) -> tuple[bool, str, list[str]]:
     having no charter and no projects file, and **the fleet re-drafted both**.
     Nobody saw a deletion; they saw an absence and treated it as never-existed.
 
-    So integration happens in a throwaway worktree that can be killed without
-    consequence, and the live tree moves ONLY by fast-forward or by ONE
-    `reset --keep` to a tip already built elsewhere.
-
-    **`reset --keep`, NEVER `--hard`, and the refusal IS the safety property.**
-    `--keep` declines rather than clobbering a local modification. `--hard` would
-    discard a straggler write silently — this issue's own failure mode re-entering
-    through its fix, since a file absent from disk is precisely what nobody
-    notices. If a review ever argues for `--hard` because a reset refused, the
-    refusal was correct and the remedy is for whoever wrote the local file to
-    commit it (sync commits only what the write door staged).
-
-    **ON LOCKING.** This assumes only what `sync()` already assumes: the caller
-    holds `vault_write_lock` for the whole critical section. It adds no new
-    locking and relies on none — the worktree lives OUTSIDE the vault root and
-    the live tree is touched by exactly one command. That matters because the
-    shell writer's `flock` is a NO-OP where the `flock` binary is absent (stock
-    macOS; ravi on #1748), so anything here that depended on cross-process
-    mutual exclusion would be depending on a lock that is not always taken.
-    Nothing here does. The HEAD-did-not-move assertion below is the check that
-    does not require a lock to be sound.
+    Build the new tip elsewhere. Only _advance_live may install it, with
+    the expected branch and commit locked and local changes protected.
     """
-    upstream = run_git(root, "rev-parse", "--abbrev-ref", "@{upstream}", timeout=t)
-    if upstream.returncode != 0 or not upstream.stdout.strip():
-        return True, "pull skipped: this branch has no upstream to rebase onto", []
-    ref = upstream.stdout.strip()
-    remote, _, rbranch = ref.partition("/")
-    if not remote or not rbranch:
-        return False, f"cannot read the upstream as <remote>/<branch> (got '{ref}')", []
+    start, branch = _live_head(root, t)
+    if branch != authorized:
+        return False, "HEAD changed during integration", []
+    if not start:
+        return False, "could not resolve the live branch and HEAD", []
 
+    ref, remote, rbranch = upstream
     fetched = run_git(root, "fetch", remote, rbranch, timeout=t)
     if fetched.returncode != 0:
         said = (fetched.stderr or fetched.stdout).strip()[:200]
         return False, f"fetch failed: {said}", []
 
-    start = run_git(root, "rev-parse", "HEAD", timeout=t).stdout.strip()
     up = run_git(root, "rev-parse", ref, timeout=t).stdout.strip()
-    if not start or not up:
-        return False, "could not resolve HEAD or upstream", []
-    if start == up:
-        return True, "", []
-    if run_git(root, "merge-base", "--is-ancestor", up, start,
-               timeout=t).returncode == 0:
+    if not up:
+        return False, "could not resolve upstream", []
+    if start == up or run_git(root, "merge-base", "--is-ancestor", up, start,
+                              timeout=t).returncode == 0:
+        if _live_head(root, t) != (start, branch):
+            return False, "HEAD changed during integration", []
         return True, "", []            # ahead: nothing to integrate
 
     # A plain BEHIND state fast-forwards on the live tree and builds NO worktree.
@@ -1235,31 +1625,38 @@ def _integrate_in_worktree(root: Path, t: float) -> tuple[bool, str, list[str]]:
     # SD card is a cost this design must not add to the ordinary path.
     if run_git(root, "merge-base", "--is-ancestor", start, up,
                timeout=t).returncode == 0:
-        ff = run_git(root, "merge", "--ff-only", "-q", up, timeout=t)
-        if ff.returncode != 0:
-            said = (ff.stderr or ff.stdout).strip()[:200]
-            return False, f"fast-forward failed: {said}", []
-        return True, "", []
+        error = _advance_live(root, start, branch, up, t)
+        return not error, error, []
 
     # --- genuinely divergent: integrate OFF the live tree -------------------
-    wt = Path(tempfile.mkdtemp(prefix=".claudron-integrate-", dir=str(root.parent)))
-    shutil.rmtree(wt, ignore_errors=True)       # git creates it itself
-    tmp_branch = f"tmp/integrate-{int(time.time())}"
     try:
-        added = run_git(root, "worktree", "add", "--detach", str(wt), start, timeout=t)
+        retained = _retained_conflict(root, start, up, t)
+    except OSError as exc:
+        return False, f"could not inspect retained integrations: {exc}", []
+    if retained:
+        name, paths = retained
+        return False, (f"integration still conflicted in {escape_controls(name)}; "
+                       f"the live tree was never touched: {name_paths(paths)}"), paths
+    wt = Path(tempfile.mkdtemp(prefix=_INTEGRATION_PREFIX, dir=root.resolve().parent))
+    reserved = wt.lstat()
+    tip = ""
+    try:
+        added = run_git(root, "worktree", "add", "--detach", "--lock", "--reason",
+                        _INTEGRATION_OWNER + start, str(wt), start, timeout=t)
         if added.returncode != 0:
             said = (added.stderr or added.stdout).strip()[:200]
             return False, f"could not create an integration worktree: {said}", []
-        # git REFUSES to rebase a detached HEAD ("HEAD does not point to a
-        # branch"), measured on the two-clone fixture — hence a temporary branch,
-        # and a SHA target, since a detached worktree has no upstream of its own.
-        sw = run_git(wt, "switch", "-c", tmp_branch, timeout=t)
-        if sw.returncode != 0:
-            said = (sw.stderr or sw.stdout).strip()[:200]
-            return False, f"could not start the integration branch: {said}", []
 
+        # Replay on the worktree's private detached HEAD. The second argument
+        # can name a branch, even one named like a full SHA. ^0 forces a commit.
         try:
-            rebased = run_git(wt, "rebase", up, timeout=t, stdout_is_data=False)
+            with _replay_hooks(wt, t) as hooks:
+                rebased = run_git(wt, "rebase", up, f"{start}^0", timeout=t,
+                                  stdout_is_data=False, replay_hooks=hooks)
+                unmerged = (_finish_navigation_replay(wt, t, hooks=hooks, start=start)
+                            if rebased.returncode else None)
+        except OSError as exc:
+            return False, f"could not prepare protected replay: {exc}", []
         except SyncTimeout:
             # THE KILL PATH, and the reason this design exists: the live tree was
             # never touched, so there is nothing to abort, nothing to repair, and
@@ -1267,34 +1664,39 @@ def _integrate_in_worktree(root: Path, t: float) -> tuple[bool, str, list[str]]:
             return False, ("integration killed at the timeout; the live tree was "
                            "never touched — no markers, nothing to repair"), []
 
-        unmerged = _finish_navigation_replay(wt, t) if rebased.returncode else None
         if unmerged is not None:
-            return False, ("integration conflicted; the live tree was never touched "
+            return False, (f"integration conflicted in {wt.name}; the live tree was never touched "
                            "(no markers) — resolve on the default branch and re-run: "
                            f"{name_paths(unmerged) or 'unknown paths'}"), unmerged
 
-        tip = run_git(wt, "rev-parse", "HEAD", timeout=t).stdout.strip()
-        if not tip:
-            return False, "integration produced no tip", []
+        # An operator commit between picks can be an ancestor of a genuine
+        # final pick. Check the complete history before accepting the immutable
+        # result, with the detached tip locked against further changes.
+        observed = run_git(wt, "rev-parse", "HEAD", timeout=t).stdout.strip()
+        admin = _git_dir(wt, t)
+        failure = "could not verify the replay tip; inspect the integration worktree"
+        try:
+            intact = os.path.samestat(reserved, wt.lstat())
+        except OSError:
+            intact = False
+        if not intact or admin is None or not re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", observed):
+            return False, failure, []
+        with _ref_transaction(admin, f"verify HEAD {observed}", t) as guard:
+            if (guard is None or run_git(admin, "symbolic-ref", "-q", "HEAD", timeout=t).returncode != 1
+                    or not _owned_history(admin, wt, start, observed, t)
+                    or run_git(root, "merge-base", "--is-ancestor", up, observed, timeout=t).returncode):
+                return False, failure, []
+            tip = observed
 
-        # HEAD MUST NOT HAVE MOVED, asserted rather than assumed. The write lock
-        # is held for the whole sync so a capture cannot have committed, and a
-        # straggler shell write does not move HEAD — but a ref that changed
-        # meaning is the one thing `reset --keep` cannot protect against, and
-        # this check is sound whether or not any lock was actually taken.
-        now = run_git(root, "rev-parse", "HEAD", timeout=t).stdout.strip()
-        if now != start:
-            return False, ("refusing to move the live tree: HEAD changed during "
-                           f"integration ({start[:12]} -> {now[:12]})"), []
-
-        kept = run_git(root, "reset", "--keep", tip, timeout=t)
-        if kept.returncode != 0:
-            said = (kept.stderr or kept.stdout).strip()[:200]
-            return False, ("reset --keep refused, so the live tree is unchanged: "
-                           f"{said} — commit the local change and re-run"), []
-        return True, "", []
+        error = _advance_live(root, start, branch, tip, t)
+        return not error, error, []
     finally:
-        _reap_integration(root, wt, tmp_branch, t)
+        try:
+            if os.path.samestat(reserved, wt.lstat()):
+                _reap_integrations(root, t, current=wt, start=start, replayed=tip)
+                wt.rmdir()  # An empty reservation left by a failed add.
+        except OSError:
+            pass
 
 
 def sync(
@@ -1350,17 +1752,14 @@ def sync(
         # while every check anyone ran reported the tree clean (#147).
         # Reporting and stopping is the whole remedy: repairing a stopped
         # rebase stays the human's call, exactly as on the conflict path below.
-        # Sweep debris from a run that died where even the `finally` could not
-        # run -- a SIGKILL, a reboot (#158 step 2). Runs every sync, before
-        # anything else touches the tree, so a dead run's debris never outlives
-        # the next one.
-        # `worktree prune` only drops admin files for worktrees whose directory
-        # is already gone, and the branch delete is scoped to `tmp/integrate-*`,
-        # so it cannot touch an operator's own worktree or branch.
-        _prune_stale_integrations(root, t)
-
-        interrupted = _interrupted_state(root, git_dir, t)
+        interrupted = _sync_interruption(root, git_dir, t)
         if interrupted:
+            # Preserve the unmerged-path diagnostic without attempting a
+            # commit that could consume a freshly staged resolution.
+            if "cherry-pick" in interrupted or "revert" in interrupted:
+                conflicts = run_git(root, "ls-files", "--unmerged", "-z", timeout=t)
+                if not conflicts.returncode and conflicts.stdout:
+                    result.commit_error = "unmerged files prevent a commit"
             result.detail = (
                 f"refusing to sync: {interrupted} — nothing was written; "
                 "resolve the repository first"
@@ -1371,7 +1770,8 @@ def sync(
         # whole harm of a clone on the wrong branch is that it keeps
         # accumulating work nothing else can see, so a refusal that committed
         # first would add one more stranded commit each time it fired.
-        off_default = _refuse_off_default(root, t, branch)
+        authorized = _branch_ref(root, t)
+        off_default = _refuse_off_default(root, t, branch, authorized)
         if off_default:
             result.detail = off_default
             return _done(result)
@@ -1437,7 +1837,12 @@ def sync(
             # failed stage followed when sync still staged files itself).
             result.detail = _detail(f"could not read the tree's status ({said}); nothing was committed")
             return _done(result)
+        # Only after the refusal checks, under the same writer lock (#158).
+        _reap_integrations(root, t)
         if entries:
+            if _branch_ref(root, t) != authorized:
+                result.detail = _detail("refusing to commit: HEAD changed during sync")
+                return _done(result)
             staged = {path for x, _y, path in entries if x not in " ?!"}
             # Staged by hand or by the door, a credential-shaped name or a file
             # that is not a vault file is never committed here: it is taken out
@@ -1506,16 +1911,12 @@ def sync(
         if pull:
             # Files still on disk after the commit above (left behind, or a
             # commit that did not take) do NOT stop the pull. Integration runs
-            # off the live tree, and the live tree moves only by a fast-forward
-            # or one `reset --keep`: each refuses to move over a local file the
-            # incoming change touches, names it, and keeps every other one.
+            # off the live tree. The two-tree checkout refuses to overwrite a
+            # local file the incoming change touches and names the file.
             # Stopping here instead would stop every pull on a clone for as long
             # as one file written outside the door stays there.
-            upstream = run_git(
-                root, "rev-parse", "--abbrev-ref", "--symbolic-full-name",
-                "@{upstream}", timeout=t,
-            )
-            if upstream.returncode != 0:
+            upstream = _upstream(root, authorized, t)
+            if upstream is None:
                 # A branch that has never been pushed has nothing to rebase
                 # onto. This is the ordinary first-push case, so the PUSH below
                 # still runs — only the pull is skipped. The old `origin HEAD`
@@ -1534,16 +1935,16 @@ def sync(
                 # leaves the live tree byte-identical: no markers, no
                 # half-rewritten files.
                 try:
-                    ok, detail_txt, unmerged = _integrate_in_worktree(root, t)
+                    ok, detail_txt, unmerged = _integrate_in_worktree(root, t, authorized, upstream)
                 except SyncTimeout as exc:
                     # A timeout OUTSIDE the worktree rebase (fetch, the plain
-                    # fast-forward, the final reset) is still a reported result,
+                    # fast-forward, the final checkout) is still a reported result,
                     # never a raise past the failure handler (#147 defect 3).
-                    left = _interrupted_state(root, git_dir, t)
+                    left = _sync_interruption(root, git_dir, t)
                     result.detail = _detail(
                         f"{exc} — {left}; left for the human"
                         if left
-                        else f"{exc} — repository left consistent"
+                        else f"{exc} — inspect git status before retrying"
                     )
                     return _done(result)
                 if not ok:
@@ -1566,7 +1967,11 @@ def sync(
         if push:
             # Nothing with a credential-shaped name leaves this clone, whoever
             # committed it: commits not yet on the remote are read first.
-            secrets = _outgoing_secret_names(root, t)
+            tip, destination = _live_head(root, t)
+            if not tip or destination != authorized:
+                result.detail = _detail("push refused: HEAD changed during sync")
+                return _done(result)
+            secrets = _outgoing_secret_names(root, t, tip)
             if secrets is None:
                 result.detail = _detail("push refused: could not read the file names in the commits "
                                         "not yet pushed")
@@ -1575,7 +1980,7 @@ def sync(
                                         f"{len(secrets)} file(s) with a credential-shaped name "
                                         f"({name_paths(secrets)}); take them out of those commits first")
             else:
-                pushed = run_git(root, "push", "origin", "HEAD", timeout=t)
+                pushed = run_git(root, "push", "origin", f"{tip}^0:{authorized}", timeout=t)
                 result.pushed = pushed.returncode == 0
                 if not result.pushed:
                     result.detail = _detail(f"push failed: {pushed.stderr.strip()[:200]}")
@@ -1666,11 +2071,8 @@ def pull_ff_only(vault: Vault, *, timeout: float | None = None) -> SyncResult:
     host that produced #156 that happened at 14:08:39 on 2026-09-09, one pick
     completed and 58 pending, and the tree sat that way until 20:22.
 
-    Every write this does is bounded by construction rather than by the clock:
-    `fetch` writes only under `.git/`, so killing it leaves the working tree
-    untouched; `merge --ff-only` is a single ref-and-tree update with no replay
-    to be interrupted half-way. That is what makes a 2 s budget honest here and
-    dishonest for a rebase.
+    Fetch does not change the checkout. A fast-forward uses the same
+    guarded two-tree checkout as sync and never starts a replay.
 
     NOT FAST-FORWARDABLE IS NOT AN ERROR. A clone with local commits is
     `ahead`, which is a legitimate state that the `--check` door reports and a
@@ -1682,8 +2084,7 @@ def pull_ff_only(vault: Vault, *, timeout: float | None = None) -> SyncResult:
     THE FETCH NAMES THE UPSTREAM'S OWN REMOTE AND REF, never the default
     branch: on a clone whose HEAD tracks something else, fetching the default
     branch by name would leave `@{upstream}` stale and the following
-    `merge --ff-only @{upstream}` would fast-forward onto a ref nobody
-    refreshed -- a silent no-op that reads as success.
+    fast-forward would use a stale ref and report success.
 
     Refusals are `sync()`'s, reused rather than restated: mid-surgery via
     :func:`_interrupted_state`, a side branch via :func:`_refuse_off_default`.
@@ -1699,11 +2100,9 @@ def pull_ff_only(vault: Vault, *, timeout: float | None = None) -> SyncResult:
 
     result = SyncResult()
 
-    # The same write lock `sync()` takes, for the same reason: a `merge
-    # --ff-only` updates working-tree files and must not interleave with a
-    # concurrent `capture` writing a note and an index on this machine.
+    # Serialize with captures while Git updates the checkout.
     with vault_write_lock(vault):
-        interrupted = _interrupted_state(root, git_dir, t)
+        interrupted = _sync_interruption(root, git_dir, t)
         if interrupted:
             result.detail = (
                 f"refusing to pull: {interrupted} — nothing was written; "
@@ -1715,26 +2114,20 @@ def pull_ff_only(vault: Vault, *, timeout: float | None = None) -> SyncResult:
         # fast-forwards is not a reason to relax the side-branch rule -- a side
         # branch is refused because work accrues where nothing else can see it,
         # which a fast-forward does not fix.
-        off_default = _refuse_off_default(root, t, None)
+        authorized = _branch_ref(root, t)
+        off_default = _refuse_off_default(root, t, None, authorized)
         if off_default:
             result.detail = off_default
             return result
 
-        upstream = run_git(root, "rev-parse", "--abbrev-ref", "@{upstream}", timeout=t)
-        if upstream.returncode != 0 or not upstream.stdout.strip():
-            # No tracking branch is a legitimate local-only vault, not a fault:
-            # there is nothing to fast-forward onto and nothing to report.
-            result.detail = ""
+        start, live_branch = _live_head(root, t)
+        if not start or live_branch != authorized:
+            result.detail = "HEAD changed during integration"
             return result
-        ref = upstream.stdout.strip()
-        remote, _, branch = ref.partition("/")
-        if not remote or not branch:
-            result.detail = (
-                f"refusing to pull: cannot read the upstream as <remote>/<branch> "
-                f"(got '{ref}')"
-            )
+        upstream = _upstream(root, authorized, t)
+        if upstream is None:
             return result
-
+        ref, remote, branch = upstream
         fetched = run_git(root, "fetch", remote, branch, timeout=t)
         if fetched.returncode != 0:
             result.detail = (
@@ -1742,9 +2135,21 @@ def pull_ff_only(vault: Vault, *, timeout: float | None = None) -> SyncResult:
             )
             return result
 
-        merged = run_git(root, "merge", "--ff-only", "-q", ref, timeout=t)
-        if merged.returncode == 0:
-            result.pulled = True
+        target = run_git(root, "rev-parse", "--verify", ref, timeout=t)
+        tip = target.stdout.strip()
+        if target.returncode or not tip:
+            result.detail = "could not resolve upstream"
+            return result
+        if start == tip or run_git(root, "merge-base", "--is-ancestor", tip, start,
+                                    timeout=t).returncode == 0:
+            if _live_head(root, t) != (start, live_branch):
+                result.detail = "HEAD changed during integration"
+                return result
+            result.pulled = True  # Already up to date, including a local-only lead.
+            return result
+        if run_git(root, "merge-base", "--is-ancestor", start, tip, timeout=t).returncode == 0:
+            result.detail = _advance_live(root, start, live_branch, tip, t)
+            result.pulled = not result.detail
             return result
 
         # Not fast-forwardable: count what is waiting rather than echoing git.
@@ -1927,7 +2332,11 @@ def check(vault: Vault, *, timeout: float | None = None,
 
     r = CheckResult(last_sync_ok_at=last_ok)
     try:
-        r.interrupted = _interrupted_state(root, git_dir, t)
+        r.interrupted = _sync_interruption(root, git_dir, t)
+        if r.interrupted and any(reason in r.interrupted for reason in
+                                 ("claudron-index-pending", "cherry-pick", "revert")):
+            r.detail = r.interrupted
+            return r  # No healthy verdict while an operator must resolve the interruption.
         r.default_branch = _default_branch(root, t)
 
         head = run_git(root, "symbolic-ref", "--quiet", "--short", "HEAD", timeout=t)

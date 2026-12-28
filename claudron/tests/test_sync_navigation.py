@@ -109,7 +109,12 @@ def test_conflict_with_authored_text_stays_local(synced_pair, capsys, authored):
     if authored in ("note", "later-note"):
         assert str(NOTE) in result["quarantined"]
     assert _tree_fingerprint(b) == before
-    assert not list(b.parent.glob(".claudron-integrate-*"))
+    # #276 deliberately retains conflicting worktrees for operator inspection.
+    retained, = b.parent.glob(".claudron-integrate-*")
+    assert retained.name in result["detail"]
+    retry = _sync(b, capsys, 1)
+    assert retry["quarantined"] == result["quarantined"]
+    assert list(b.parent.glob(".claudron-integrate-*")) == [retained]
 
 
 @pytest.mark.parametrize("operator", ["upstream", "local"])
@@ -137,7 +142,8 @@ def test_bracketed_prose_requires_explicit_reconciliation(synced_pair, capsys, o
     assert _tree_fingerprint(b) == before
     assert not has_conflict_markers((b / NAV).read_text())
     assert _git(b, "ls-remote", "origin", "refs/heads/main").stdout.split()[0] == tips[0]
-    assert not list(b.parent.glob(".claudron-integrate-*"))
+    retained, = b.parent.glob(".claudron-integrate-*")
+    assert retained.name in result["detail"]
 
     # Explicit operator choice in this fixture only. Keep the prose-bearing
     # version, then regenerate the list from both sets of notes.
@@ -155,3 +161,33 @@ def test_bracketed_prose_requires_explicit_reconciliation(synced_pair, capsys, o
         assert text.count(prose) == 1 and f"[Guide [v2]](guide.md) — {prose}" in text
         assert "[Alpha]" in text and "[Bravo]" in text
         assert not _git(root, "status", "--porcelain").stdout
+
+
+def test_operator_branch_during_regeneration_is_not_advanced(synced_pair, capsys, monkeypatch):
+    from claudron import sync as sync_mod
+
+    a, b = synced_pair
+    _seed(a, b)
+    for root, title in [(a, "Alpha"), (b, "Bravo")]:
+        _capture(root, title)
+        _git(root, "commit", "-m", "navigation")
+    _git(a, "push")
+    before = _tree_fingerprint(b)
+    remote = _git(a, "rev-parse", "HEAD").stdout.strip()
+    real = sync_mod.run_git
+    claimed = []
+
+    def claim_before_commit(root, *args, **kwargs):
+        if args[:4] == ("commit", "-q", "-m", "sync: regenerate navigation"):
+            _git(root, "switch", "-c", "operator")
+            claimed.append((root, _git(root, "rev-parse", "HEAD").stdout.strip()))
+        return real(root, *args, **kwargs)
+
+    monkeypatch.setattr(sync_mod, "run_git", claim_before_commit)
+    result = _sync(b, capsys, 1)
+    (retained, operator_tip), = claimed
+    assert result["quarantined"] == [str(NAV)] and not result["pushed"]
+    assert _git(b, "rev-parse", "operator").stdout.strip() == operator_tip
+    assert retained.is_dir()
+    assert _tree_fingerprint(b) == before
+    assert _git(a, "ls-remote", "origin", "refs/heads/main").stdout.split()[0] == remote

@@ -240,6 +240,13 @@ higher-priority tier (`project > fleet > shared > pack > system > other`).
 reported by `claudron links`, never errored. Literal `[[` inside code
 fences or inline code is not a wikilink.
 
+**Relation fields link too.** `claudron related`, `links` and `graph` count a
+name in a relation field (`part_of`, `instance_of`, `depends_on`, `owned_by`,
+`supersedes`, `related`) as a link, resolved as a wikilink is. A `[[name]]`
+that no note has is a wanted note; a plain word that no note has
+(`owned_by: [Ops]`) is only a word. To a person note, and from one, only
+`[[name]]` counts, as in the text.
+
 ## Vault directory taxonomy
 
 `VAULT-STRUCTURE.md` is the SSOT for the vault's directory *shape* and tenancy;
