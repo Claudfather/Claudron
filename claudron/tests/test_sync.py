@@ -1557,7 +1557,7 @@ class TestPullFfOnly:
         # Allow the side branch so the fetch is reached: this test is about the
         # fetch target, and the refusal is pinned by its own test above.
         monkeypatch.setattr(sync_mod, "_refuse_off_default",
-                            lambda root, t, allow: None)
+                            lambda root, t, allow, ref: None)
         pull_ff_only(detect(b), timeout=30.0)
 
         fetches = [a for a in seen if a and a[0] == "fetch"]
@@ -1768,6 +1768,19 @@ class TestTheLiveTreeOnlyFastForwards:
             "2026-09-09 failure re-created")
         assert not (b / ".git" / "rebase-merge").exists(), "markers in the live tree"
 
+    def test_retry_of_same_conflict_keeps_one_checkout(self, synced_pair):
+        a, b = synced_pair
+        self._diverge(a, b, conflict=True)
+        first = sync(detect(b), push=False)
+        wt, = b.parent.glob(".claudron-integrate-*")
+        (wt / "operator.md").write_text("in progress\n")
+        retry = sync(detect(b), push=False)
+        assert not first.ok and not retry.ok
+        assert retry.quarantined == first.quarantined and retry.quarantined
+        assert list(b.parent.glob(".claudron-integrate-*")) == [wt]
+        assert wt.name in retry.detail
+        assert (wt / "operator.md").read_text() == "in progress\n"
+
     def _block_the_replay(self, b: Path, tmp_path: Path, *,
                           touch_live: str | None = None) -> Path:
         """Wire a merge driver that BLOCKS, so the replay cannot finish.
@@ -1859,6 +1872,27 @@ class TestTheLiveTreeOnlyFastForwards:
             "reported OK — a killed integration must be reported")
         assert not (b / ".git" / "rebase-merge").exists()
         assert not (b / ".git" / "rebase-apply").exists()
+        # Some Git versions leave untracked merge-driver inputs on a kill.
+        # Never force-remove a checkout containing files of uncertain origin.
+        for wt in b.parent.glob(".claudron-integrate-*"):
+            assert _git(wt, "status", "--porcelain", "--ignored").stdout
+            assert str(wt) in _git(b, "worktree", "list").stdout
+
+    def test_kill_before_replay_removes_clean_scratch(self, synced_pair, monkeypatch):
+        a, b = synced_pair
+        self._diverge(a, b, conflict=False)
+        real = sync_mod.run_git
+
+        def stop(root, *args, **kwargs):
+            if args[0] == "rebase":
+                raise SyncTimeout("replay interrupted")
+            return real(root, *args, **kwargs)
+
+        monkeypatch.setattr(sync_mod, "run_git", stop)
+        result = sync(detect(b), push=False)
+        assert not result.ok and "integration killed" in result.detail
+        assert ".claudron-integrate-" not in _git(b, "worktree", "list").stdout
+        assert not list(b.parent.glob(".claudron-integrate-*"))
 
     # --- the classifier's OTHER THREE outcomes, each PRODUCED -------------
     #
@@ -2044,6 +2078,53 @@ class TestTheLiveTreeOnlyFastForwards:
         assert not result.ok
         assert _tree_fingerprint(b) == before, "the live tree moved on a refusal"
 
+    @pytest.mark.parametrize("route", ["success", "refused", "session-end"])
+    def test_operator_integration_branches_survive_sync(self, synced_pair, route):
+        """#271. An unmerged branch and a moved timestamp branch both belong to the user."""
+        from claudron.hooks import hook_session_end
+
+        _, b = synced_pair
+        branch = "tmp/integrate-operator"
+        moved = "tmp/integrate-1700000000"
+        _git(b, "branch", moved)
+        _git(b, "switch", "-c", branch)
+        _git(b, "commit", "--allow-empty", "-m", "unmerged operator work")
+        _git(b, "switch", moved)
+        _git(b, "commit", "--allow-empty", "-m", "repurposed branch")
+        _git(b, "switch", "main")
+        if route == "refused":
+            _git(b, "switch", "-c", "docs/side")
+        elif route == "session-end":
+            _git(b, "commit", "--allow-empty", "-m", "ready to push")
+        before = _git(b, "show-ref", "--heads").stdout
+
+        if route == "refused":
+            assert "docs/side" in sync(detect(b)).detail
+        elif route == "session-end":
+            assert hook_session_end(detect(b), {}, agent_cli="codex") == 0
+            assert _git(b, "rev-parse", "origin/main").stdout == _git(b, "rev-parse", "HEAD").stdout
+        else:
+            assert sync(detect(b)).ok
+
+        assert _git(b, "show-ref", "--heads").stdout == before
+
+    def test_replay_never_updates_other_refs(self, synced_pair):
+        a, b = synced_pair
+        self._diverge(a, b, conflict=False)
+        _git(b, "config", "rebase.updateRefs", "true")
+        _git(b, "branch", "operator-backup")
+        before = _git(b, "rev-parse", "HEAD").stdout
+        # Git accepts a branch named after a full object ID as a replay target.
+        lookalike = "refs/heads/" + before.strip()
+        _git(b, "update-ref", lookalike, before.strip())
+
+        result = sync(detect(b), pull=True, push=False)
+        assert result.ok, result.detail
+        assert _git(b, "rev-parse", "HEAD").stdout != before
+        assert _git(b, "rev-parse", "operator-backup").stdout == before
+        assert _git(b, "rev-parse", lookalike).stdout == before
+        assert _git(b, "config", "rebase.updateRefs").stdout.strip() == "true"
+
     def test_a_clean_divergence_integrates_and_leaves_no_debris(self, synced_pair):
         a, b = synced_pair
         self._diverge(a, b, conflict=False)
@@ -2081,40 +2162,562 @@ class TestTheLiveTreeOnlyFastForwards:
         assert result.ok, result.detail
         assert not any(a_[:2] == ("worktree", "add") for a_ in seen), (
             f"a behind-only state built a worktree: {[a_ for a_ in seen if a_[0]=='worktree']}")
-        assert any(a_[:2] == ("merge", "--ff-only") for a_ in seen), seen
+        assert any(args[:3] == ("read-tree", "-m", "-u") for args in seen), seen
 
-    def test_reset_uses_keep_and_NEVER_hard(self, synced_pair, monkeypatch):
-        """`--keep` refuses rather than clobbering, and the refusal IS the safety
-        property. `--hard` would discard a straggler write silently, which is this
-        issue's own failure mode re-entering through its fix."""
+    @pytest.mark.parametrize("route", ["sync", "ff-only", "fetch", "push"])
+    def test_only_authorized_branch_can_travel(self, synced_pair, monkeypatch, route):
+        a, b = synced_pair
+        if route in ("sync", "ff-only"):
+            _git(a, "commit", "--allow-empty", "-m", "ahead")
+            _git(a, "push", "origin", "main")
+        operator = "tmp/integrate-operator"
+        _git(b, "branch", "--track", operator, "origin/main")
+        before = _git(b, "show-ref", "--heads").stdout
+        gate, real = sync_mod._refuse_off_default, sync_mod.run_git
+
+        def switch_after_gate(*args, **kwargs):
+            answer = gate(*args, **kwargs)
+            if route in ("sync", "ff-only"):
+                _git(b, "switch", operator)
+            return answer
+
+        def race(root, *args, **kwargs):
+            if args[0] == route == "push":
+                _git(b, "switch", operator)
+            answer = real(root, *args, **kwargs)
+            if args[0] == route == "fetch":
+                _git(b, "switch", operator)
+            return answer
+
+        monkeypatch.setattr(sync_mod, "_refuse_off_default", switch_after_gate)
+        monkeypatch.setattr(sync_mod, "run_git", race)
+        result = pull_ff_only(detect(b)) if route == "ff-only" else sync(detect(b))
+        assert _git(b, "symbolic-ref", "--short", "HEAD").stdout.strip() == operator
+        assert _git(b, "show-ref", "--heads").stdout == before
+        assert not _git(b, "ls-remote", "origin", f"refs/heads/{operator}").stdout
+        if route != "push":
+            assert not result.ok and not result.pushed
+
+    def test_push_source_cannot_mix_two_head_reads(self, synced_pair, monkeypatch):
+        _, b = synced_pair
+        _git(b, "commit", "--allow-empty", "-m", "ready")
+        approved = _git(b, "rev-parse", "main").stdout.strip()
+        _git(b, "switch", "-c", "operator")
+        _git(b, "commit", "--allow-empty", "-m", "private operator commit")
+        _git(b, "switch", "main")
+        real = sync_mod.run_git
+        observed = []
+
+        def switch_between_reads(root, *args, **kwargs):
+            if args in (("rev-parse", "HEAD", "--symbolic-full-name", "HEAD"),
+                        ("show-ref", "--verify", "--hash", "refs/heads/main")):
+                _git(b, "switch", "operator")
+                if args[0] == "rev-parse":
+                    # Split the two independent resolutions at the branch switch.
+                    result = real(root, "rev-parse", "HEAD", **kwargs)
+                    _git(b, "switch", "main")
+                    result.stdout += real(root, "symbolic-ref", "HEAD", **kwargs).stdout
+                else:
+                    result = real(root, *args, **kwargs)
+                    _git(b, "switch", "main")
+                observed.append(result.stdout.splitlines()[0])
+                return result
+            return real(root, *args, **kwargs)
+
+        monkeypatch.setattr(sync_mod, "run_git", switch_between_reads)
+        result = sync(detect(b), pull=False)
+        assert result.ok and result.pushed
+        assert _git(b, "ls-remote", "origin", "refs/heads/main").stdout.split()[0] == approved
+        assert observed == [approved]
+
+    @pytest.mark.parametrize("route", ["sync", "ff-only", "replay"])
+    def test_merge_started_during_fetch_keeps_its_first_parent(self, synced_pair, monkeypatch, route):
+        a, b = synced_pair
+        _git(b, "switch", "-c", "operator")
+        (b / "operator.md").write_text("operator change\n")
+        _git(b, "add", "operator.md")
+        _git(b, "commit", "-m", "operator")
+        _git(b, "switch", "main")
+        if route == "replay":
+            self._diverge(a, b, conflict=False)
+        else:
+            _git(a, "commit", "--allow-empty", "-m", "ahead")
+            _git(a, "push", "origin", "main")
+        before = _git(b, "rev-parse", "HEAD").stdout
+        real = sync_mod.run_git
+        staged = []
+
+        def begin_merge(root, *args, **kwargs):
+            result = real(root, *args, **kwargs)
+            if args[0] == "fetch":
+                _git(b, "merge", "--no-ff", "--no-commit", "operator")
+                staged.append(_git(b, "write-tree").stdout)
+            return result
+
+        monkeypatch.setattr(sync_mod, "run_git", begin_merge)
+        result = pull_ff_only(detect(b)) if route == "ff-only" else sync(detect(b))
+        assert staged and _git(b, "rev-parse", "HEAD").stdout == before
+        assert not result.ok and not result.pushed and "merge" in result.detail
+        assert _git(b, "write-tree").stdout == staged[0]
+        assert _git(b, "rev-parse", "MERGE_HEAD").stdout == _git(b, "rev-parse", "operator").stdout
+
+    @pytest.mark.parametrize("operation,marker", [
+        ("cherry-pick", "CHERRY_PICK_HEAD"), ("revert", "REVERT_HEAD"),
+    ])
+    def test_staged_resolution_during_fetch_stays_on_its_parent(
+            self, synced_pair, monkeypatch, operation, marker):
+        a, b = synced_pair
+        note = b / "_shared/knowledge/shared-note.md"
+        if operation == "cherry-pick":
+            _git(b, "switch", "-c", "operator")
+        note.write_text("first change\n")
+        _git(b, "commit", "-am", "target")
+        target = _git(b, "rev-parse", "HEAD").stdout.strip()
+        if operation == "cherry-pick":
+            _git(b, "switch", "main")
+        note.write_text("competing change\n")
+        _git(b, "commit", "-am", "current")
+        _git(b, "push", "origin", "main")
+        _git(a, "pull", "--ff-only")
+        (a / "other.md").write_text("independent\n")
+        _git(a, "add", "other.md")
+        _git(a, "commit", "-m", "ahead")
+        _git(a, "push", "origin", "main")
+        before = _git(b, "rev-parse", "HEAD").stdout
+        real = sync_mod.run_git
+        staged = []
+
+        def resolve(root, *args, **kwargs):
+            result = real(root, *args, **kwargs)
+            if args[0] == "fetch":
+                with pytest.raises(subprocess.CalledProcessError):
+                    _git(b, operation, target)
+                assert _git(b, "rev-parse", marker).stdout.strip() == target
+                note.write_text("operator resolution\n")
+                _git(b, "add", str(note))
+                staged.append(_git(b, "write-tree").stdout)
+            return result
+
+        monkeypatch.setattr(sync_mod, "run_git", resolve)
+        result = pull_ff_only(detect(b))
+        assert staged and _git(b, "rev-parse", "HEAD").stdout == before
+        assert not result.ok and operation in result.detail
+        assert not sync(detect(b), pull=False, push=False).ok
+        assert check(detect(b)).state == "unknown"
+        assert _git(b, "write-tree").stdout == staged[0]
+        assert _git(b, "rev-parse", marker).stdout.strip() == target
+        assert note.read_text() == "operator resolution\n"
+
+    def test_competing_switch_after_checkout_cannot_stage_other_files(self, synced_pair, monkeypatch):
+        a, b = synced_pair
+        _git(b, "switch", "-c", "other")
+        (b / "other.md").write_text("operator work\n")
+        _git(b, "add", "other.md")
+        _git(b, "commit", "-m", "private")
+        _git(b, "switch", "main")
+        self._diverge(a, b, conflict=False)
+        real = sync_mod.run_git
+        attempts = []
+
+        def after_checkout(root, *args, **kwargs):
+            result = real(root, *args, **kwargs)
+            if args[:3] == ("read-tree", "-m", "-u") and root == b and not result.returncode:
+                attempts.append(real(b, "switch", "other", timeout=5).returncode)
+            return result
+
+        monkeypatch.setattr(sync_mod, "run_git", after_checkout)
+        result = sync(detect(b), push=False)
+        assert attempts and attempts[0] != 0
+        assert result.ok, result.detail
+        assert not (b / "other.md").exists()
+        assert not _git(b, "status", "--porcelain").stdout
+
+    @pytest.mark.parametrize("change", ["moved", "commit", "edit", "ignored"])
+    def test_cleanup_preserves_operator_work_at_removal(self, synced_pair, monkeypatch, change):
         a, b = synced_pair
         self._diverge(a, b, conflict=False)
-        seen: list[tuple] = []
         real = sync_mod.run_git
-        monkeypatch.setattr(sync_mod, "run_git",
-                            lambda root, *args, **kw: (seen.append(args),
-                                                       real(root, *args, **kw))[1])
-        sync(detect(b), pull=True, push=False, timeout=60.0)
-        resets = [a_ for a_ in seen if a_ and a_[0] == "reset"]
-        assert resets, "no reset was issued, so this proves nothing"
-        assert all("--keep" in a_ for a_ in resets), resets
-        assert not any("--hard" in a_ for a_ in resets), resets
+        claimed = []
 
-    def test_head_moved_between_start_and_reset_is_REFUSED(self, synced_pair, monkeypatch):
-        """The issue names this test and I had not written it — mutation caught
-        that: disabling the check left all six other tests green.
+        def intervene(root, *args, **kwargs):
+            if change == "moved" and args[:2] == ("worktree", "list"):
+                listing = real(root, *args, **kwargs)
+                for wt in b.parent.glob(".claudron-integrate-*"):
+                    _git(wt, "commit", "--allow-empty", "-m", "operator commit")
+                    claimed.append((wt, _git(wt, "rev-parse", "HEAD").stdout))
+                return listing
+            if args[:2] == ("rm", "-qr"):
+                wt = Path(root)
+                if change in ("edit", "ignored"):
+                    (wt / ("operator.bak" if change == "ignored" else "operator.md")).write_text("operator work\n")
+                else:
+                    blocked = real(wt, "-c", "user.name=t", "-c", "user.email=t@t",
+                                   "commit", "--allow-empty", "-m", "operator", timeout=5)
+                    assert blocked.returncode and "lock" in blocked.stderr
+                claimed.append((wt, _git(wt, "rev-parse", "HEAD").stdout))
+            return real(root, *args, **kwargs)
 
-        HEAD is asserted not to have moved rather than assumed not to, because a
-        ref that changed meaning is the one thing `reset --keep` cannot protect
-        against — `--keep` compares the WORKING TREE, not the branch ref, so a
-        moved HEAD would be reset away silently. The write lock makes this
-        unlikely; the check makes it impossible, and is sound whether or not the
-        lock was actually taken (the shell writer's flock is a no-op where the
-        binary is absent — #1748).
+        monkeypatch.setattr(sync_mod, "run_git", intervene)
+        assert sync(detect(b), push=False).ok
+        wt, tip = claimed[0]
+        if change != "commit":
+            assert wt.exists()
+            assert _git(wt, "rev-parse", "HEAD").stdout == tip
+        if change in ("edit", "ignored"):
+            assert (wt / ("operator.bak" if change == "ignored" else "operator.md")).read_text() == "operator work\n"
 
-        HEAD is moved FOR REAL mid-integration, not stubbed: a commit lands in the
-        live tree at the moment the worktree's tip is read.
-        """
+    def test_cleanup_preserves_operator_replacement_directory(self, synced_pair, monkeypatch):
+        a, b = synced_pair
+        self._diverge(a, b, conflict=False)
+        real = sync_mod.run_git
+        replacement = []
+
+        def replace(root, *args, **kwargs):
+            if args[:2] == ("rm", "-qr"):
+                root.rename(root.with_name("original"))
+                _git(b, "clone", "--local", str(b), str(root))
+                replacement.append(root)
+            return real(root, *args, **kwargs)
+
+        monkeypatch.setattr(sync_mod, "run_git", replace)
+        assert sync(detect(b), push=False).ok
+        wt, = replacement
+        assert not _git(wt, "status", "--porcelain").stdout
+        assert (wt / "_shared/knowledge/shared-note.md").is_file()
+
+    @pytest.mark.parametrize("target", ["start", "upstream", "replay"])
+    def test_cleanup_preserves_operator_switch_to_known_tip(self, synced_pair, monkeypatch, target):
+        a, b = synced_pair
+        self._diverge(a, b, conflict=False)
+        advance = sync_mod._advance_live
+        claimed = []
+
+        def switch_back(root, start, branch, tip, timeout):
+            wt, = b.parent.glob(".claudron-integrate-*")
+            _git(wt, "commit", "--allow-empty", "-m", "operator work")
+            operator = _git(wt, "rev-parse", "HEAD").stdout.strip()
+            destination = {"start": start, "upstream": "origin/main", "replay": tip}[target]
+            _git(wt, "switch", "--detach", destination)
+            claimed.append((wt, operator))
+            return advance(root, start, branch, tip, timeout)
+
+        monkeypatch.setattr(sync_mod, "_advance_live", switch_back)
+        assert sync(detect(b), push=False).ok
+        (wt, operator), = claimed
+        assert wt.exists() and str(wt) in _git(b, "worktree", "list").stdout
+        assert operator in _git(wt, "reflog", "--format=%H").stdout.splitlines()
+
+    def test_missing_registration_restored_before_removal_is_preserved(self, synced_pair, monkeypatch):
+        _, b = synced_pair
+        tip = _git(b, "rev-parse", "HEAD").stdout.strip()
+        wt = b.parent / ".claudron-integrate-restored"
+        _git(b, "worktree", "add", "--detach", "--lock", "--reason",
+             sync_mod._INTEGRATION_OWNER + tip, str(wt), tip)
+        hidden = b.parent / "relocated"
+        wt.rename(hidden)
+        rename = Path.rename
+        attempts = []
+        (hidden / "operator.bak").write_text("keep this ignored file")
+
+        def restore(path, target):
+            if path.name.endswith("integrate-restored") and path.parent.name == "worktrees":
+                rename(hidden, wt)
+                attempts.append(sync_mod.run_git(wt, "-c", "user.name=t", "-c", "user.email=t@t",
+                                                  "commit", "--allow-empty", "-m", "operator", timeout=5))
+            return rename(path, target)
+
+        monkeypatch.setattr(Path, "rename", restore)
+        assert sync(detect(b), pull=False, push=False).ok
+        assert len(attempts) == 1 and "lock" in attempts[0].stderr
+        assert (wt / "operator.bak").read_text() == "keep this ignored file"
+        assert wt.is_dir() and _git(wt, "rev-parse", "HEAD").stdout.strip() == tip
+        _git(wt, "commit", "--allow-empty", "-m", "operator after cleanup")
+        assert sync(detect(b), pull=False, push=False).ok
+        assert _git(wt, "log", "-1", "--format=%s").stdout.strip() == "operator after cleanup"
+
+    @pytest.mark.skipif(os.name != "posix", reason="POSIX transaction hook")
+    @pytest.mark.parametrize("attach", [False, True])
+    def test_detached_commit_between_picks_never_reaches_live_branch(self, synced_pair, attach):
+        a, b = synced_pair
+        self._diverge(a, b, conflict=False)
+        (b / "last.md").write_text("last pick\n")
+        _git(b, "add", "last.md")
+        _git(b, "commit", "-m", "last pick")
+        before = _git(b, "rev-parse", "HEAD").stdout
+        hook = b / ".git/hooks/reference-transaction"
+        # Pause the sequencer after its first pick. A separate Git command
+        # with its own reflog action changes the detached tip before the next.
+        intervention = ("checkout -b operator" if attach else "commit --allow-empty -m operator")
+        hook.write_text(f"""#!/bin/sh
+test "$1" = committed && grep -q ' HEAD$' || exit 0
+test "$(git log -1 --format=%s)" = "b side" || exit 0
+test "$(git rev-parse HEAD^)" = "$(git rev-parse origin/main)" || exit 0
+unset GIT_REFLOG_ACTION GIT_INDEX_FILE
+git -c core.hooksPath=/dev/null -c user.name=t -c user.email=t@t {intervention}
+""")
+        hook.chmod(0o755)
+        remote = _git(a, "rev-parse", "HEAD").stdout
+        result = sync(detect(b))
+        wt, = b.parent.glob(".claudron-integrate-*")
+        if attach:
+            assert _git(b, "log", "-1", "--format=%s", "operator").stdout.strip() == "b side"
+        else:
+            assert _git(wt, "log", "-2", "--format=%s").stdout.splitlines() == ["last pick", "operator"]
+        assert not result.ok
+        assert _git(b, "rev-parse", "HEAD").stdout == before
+        assert _git(a, "ls-remote", "origin", "refs/heads/main").stdout.split()[0] == remote.strip()
+
+    def test_detached_commit_after_replay_is_not_installed_or_removed(self, synced_pair, monkeypatch):
+        a, b = synced_pair
+        self._diverge(a, b, conflict=False)
+        before = _git(b, "rev-parse", "HEAD").stdout
+        real = sync_mod.run_git
+        edits = []
+
+        def after_replay(root, *args, **kw):
+            result = real(root, *args, **kw)
+            if args[0] == "rebase" and not result.returncode:
+                _git(root, "commit", "--allow-empty", "-m", "operator")
+                edits.append((root, _git(root, "rev-parse", "HEAD").stdout))
+            return result
+
+        monkeypatch.setattr(sync_mod, "run_git", after_replay)
+        result = sync(detect(b), push=False)
+        wt, operator = edits[0]
+        assert not result.ok
+        assert _git(b, "rev-parse", "HEAD").stdout == before
+        assert _git(wt, "rev-parse", "HEAD").stdout == operator
+
+    @pytest.mark.skipif(os.name != "posix", reason="POSIX process group")
+    def test_committed_hook_timeout_never_stages_inverse_changes(self, synced_pair):
+        a, b = synced_pair
+        rel = "_shared/knowledge/incoming.md"
+        (a / rel).write_text("incoming\n")
+        _git(a, "add", rel)
+        _git(a, "commit", "-m", "incoming")
+        _git(a, "push", "origin", "main")
+        hook = b / ".git/hooks/reference-transaction"
+        hook.write_text('#!/bin/sh\nif test "$1" = committed && grep -q " ORIG_HEAD$"; then\n'
+                        '  touch "$(git rev-parse --git-dir)/entered-commit"\n  sleep 30\nfi\n')
+        hook.chmod(0o755)
+        result = sync(detect(b), push=False, timeout=2.0)
+        assert (b / ".git/entered-commit").exists()
+        assert not result.ok
+        hook.unlink()
+        retry = sync(detect(b))
+        assert retry.ok and not retry.committed
+        assert _git(b, "show", f"HEAD:{rel}").stdout == "incoming\n"
+        assert not _git(b, "status", "--porcelain").stdout
+
+    def test_pending_index_never_reports_clean(self, synced_pair):
+        _, b = synced_pair
+        marker = b / ".git/claudron-index-pending"
+        marker.touch()
+        result = check(detect(b))
+        assert result.state == "unknown" and "claudron-index-pending" in result.detail
+        assert marker.exists()
+
+    def test_interrupted_checkout_blocks_unattended_retry(self, synced_pair, monkeypatch):
+        a, b = synced_pair
+        rel = "_shared/knowledge/incoming.md"
+        (a / rel).write_text("incoming\n")
+        _git(a, "add", rel)
+        _git(a, "commit", "-m", "incoming")
+        _git(a, "push", "origin", "main")
+        before = _git(b, "rev-parse", "HEAD").stdout
+        real = sync_mod.run_git
+
+        def stop(root, *args, **kwargs):
+            result = real(root, *args, **kwargs)
+            if args[:3] == ("read-tree", "-m", "-u") and not result.returncode:
+                raise SyncTimeout("checkout interrupted after writing")
+            return result
+
+        monkeypatch.setattr(sync_mod, "run_git", stop)
+        assert not sync(detect(b), push=False).ok
+        assert (b / rel).read_text() == "incoming\n"
+        retry = sync(detect(b), pull=False, push=False)
+        assert not retry.ok and "claudron-index-pending" in retry.detail
+        assert _git(b, "rev-parse", "HEAD").stdout == before
+
+    @pytest.mark.skipif(os.name != "posix", reason="POSIX transaction hook")
+    def test_committed_hook_moving_head_blocks_index_publication(self, synced_pair):
+        a, b = synced_pair
+        _git(b, "switch", "-c", "operator")
+        (b / "saved.md").write_text("operator content\n")
+        _git(b, "add", "saved.md")
+        _git(b, "commit", "-m", "operator")
+        _git(b, "switch", "main")
+        _git(a, "commit", "--allow-empty", "-m", "incoming")
+        _git(a, "push", "origin", "main")
+        hook = b / ".git/hooks/reference-transaction"
+        hook.write_text('#!/bin/sh\nif test "$1" = committed && grep -q " ORIG_HEAD$"; then\n'
+                        '  git update-ref refs/heads/main "$(git rev-parse operator)"\nfi\n')
+        hook.chmod(0o755)
+        result = sync(detect(b), push=False)
+        hook.unlink()
+        assert _git(b, "rev-parse", "HEAD").stdout == _git(b, "rev-parse", "operator").stdout
+        assert not result.ok
+        retry = sync(detect(b), pull=False, push=False)
+        assert not retry.ok and "claudron-index-pending" in retry.detail
+        assert _git(b, "show", "HEAD:saved.md").stdout == "operator content\n"
+
+    @pytest.mark.parametrize("ff_only", [False, True])
+    def test_switch_back_cannot_substitute_another_upstream(self, synced_pair, monkeypatch, ff_only):
+        a, b = synced_pair
+        _git(a, "commit", "--allow-empty", "-m", "operator upstream")
+        _git(a, "push", "origin", "HEAD:refs/heads/other")
+        _git(b, "fetch", "origin", "other")
+        _git(b, "branch", "operator")
+        _git(b, "branch", "--set-upstream-to=origin/other", "operator")
+        before = _git(b, "rev-parse", "main").stdout
+        real = sync_mod.run_git
+        switched = False
+
+        def swap(root, *args, **kw):
+            nonlocal switched
+            if not switched and any("%(upstream)" in arg for arg in args):
+                _git(b, "switch", "operator")
+                switched = True
+                result = real(root, *args, **kw)
+                _git(b, "switch", "main")
+                return result
+            return real(root, *args, **kw)
+
+        monkeypatch.setattr(sync_mod, "run_git", swap)
+        result = pull_ff_only(detect(b)) if ff_only else sync(detect(b))
+        assert switched
+        assert _git(b, "rev-parse", "main").stdout == before
+        assert _git(b, "rev-parse", "origin/main").stdout == before
+        assert _git(b, "symbolic-ref", "--short", "HEAD").stdout.strip() == "main"
+        assert result.ok, result.detail
+
+    def test_live_checkout_holds_head_and_branch_locks(self, synced_pair, monkeypatch):
+        """Even a switch after the final check cannot redirect the replay."""
+        a, b = synced_pair
+        self._diverge(a, b, conflict=False)
+        operator = "tmp/integrate-operator"
+        _git(b, "branch", operator)
+        before = _git(b, "rev-parse", "HEAD").stdout
+        real = sync_mod.run_git
+        attempted = []
+
+        def compete(root, *args, **kw):
+            if args[:3] == ("read-tree", "-m", "-u") and root == b:
+                attempted.append(real(b, "switch", operator, timeout=5).returncode)
+                attempted.append(real(b, "update-ref", "refs/heads/main", "HEAD^",
+                                      timeout=5).returncode)
+            return real(root, *args, **kw)
+
+        monkeypatch.setattr(sync_mod, "run_git", compete)
+        result = sync(detect(b), pull=True, push=False, timeout=60.0)
+        assert result.ok, result.detail
+        assert len(attempted) == 2 and all(attempted)
+        assert _git(b, "symbolic-ref", "--short", "HEAD").stdout.strip() == "main"
+        assert _git(b, "rev-parse", "HEAD").stdout != before
+        assert _git(b, "rev-parse", "ORIG_HEAD").stdout == before
+        assert _git(b, "rev-parse", operator).stdout == before
+        assert not _git(b, "status", "--porcelain").stdout
+
+    def test_replay_keeps_a_racing_local_edit(self, synced_pair, monkeypatch):
+        a, b = synced_pair
+        self._diverge(a, b, conflict=False)
+        before = _git(b, "rev-parse", "HEAD").stdout
+        note = b / "_shared/knowledge/shared-note.md"
+        real = sync_mod.run_git
+
+        def edit(root, *args, **kw):
+            if args[:3] == ("read-tree", "-m", "-u") and root == b:
+                note.write_text("local edit\n")
+            return real(root, *args, **kw)
+
+        monkeypatch.setattr(sync_mod, "run_git", edit)
+        result = sync(detect(b), push=False)
+        assert not result.ok and "shared-note.md" in result.detail
+        assert note.read_text() == "local edit\n"
+        assert _git(b, "rev-parse", "HEAD").stdout == before
+        _git(b, "switch", "-c", "after-refusal")
+
+    @pytest.mark.skipif(os.name != "posix", reason="POSIX process group")
+    def test_prepare_timeout_releases_git_locks(self, synced_pair):
+        a, b = synced_pair
+        _git(a, "commit", "--allow-empty", "-m", "ahead")
+        _git(a, "push", "origin", "main")
+        before = _git(b, "rev-parse", "HEAD").stdout
+        hook = b / ".git/hooks/reference-transaction"
+        hook.write_text('#!/bin/sh\nif test "$1" = prepared && grep -q " ORIG_HEAD$"; then\n'
+                        '  touch "$(git rev-parse --git-dir)/entered-prepare"\n  sleep 30\nfi\n')
+        hook.chmod(0o755)
+
+        result = sync(detect(b), push=False, timeout=2.0)
+
+        assert (b / ".git/entered-prepare").exists()
+        assert not result.ok and "timed out" in result.detail
+        assert _git(b, "rev-parse", "HEAD").stdout == before
+        assert not list((b / ".git").rglob("*.lock"))
+
+    @pytest.mark.parametrize("divergent", [True, False], ids=["replay", "fast-forward"])
+    def test_same_tip_branch_switch_refuses_integration(self, synced_pair, monkeypatch, divergent):
+        """The checked-out branch can change without the commit changing."""
+        a, b = synced_pair
+        if divergent:
+            self._diverge(a, b, conflict=False)
+        else:
+            _git(a, "commit", "--allow-empty", "-m", "ahead")
+            _git(a, "push", "origin", "main")
+        operator = "tmp/integrate-operator"
+        _git(b, "branch", operator)
+        before = _git(b, "show-ref", "--heads").stdout
+        real = sync_mod.run_git
+
+        def switch_branch(root, *args, **kw):
+            result = real(root, *args, **kw)
+            if args[0] == ("rebase" if divergent else "fetch") and not result.returncode:
+                _git(b, "switch", operator)
+            return result
+
+        monkeypatch.setattr(sync_mod, "run_git", switch_branch)
+        result = sync(detect(b), pull=True, push=False, timeout=60.0)
+
+        assert _git(b, "symbolic-ref", "--short", "HEAD").stdout.strip() == operator
+        assert _git(b, "show-ref", "--heads").stdout == before
+        assert not result.ok
+        assert "HEAD changed during integration" in result.detail
+
+    @pytest.mark.parametrize("route", ["replay", "fast-forward", "ff-only"])
+    def test_switch_at_live_update_preserves_operator_refs(self, synced_pair, monkeypatch, route):
+        """Switch after Python's last check, just as the updating Git starts."""
+        a, b = synced_pair
+        if route == "replay":
+            self._diverge(a, b, conflict=False)
+        else:
+            _git(a, "commit", "--allow-empty", "-m", "ahead")
+            _git(a, "push", "origin", "main")
+        operator = "tmp/integrate-operator"
+        _git(b, "branch", operator)
+        before = _git(b, "show-ref", "--heads").stdout
+        advance = sync_mod._advance_live
+        switched = False
+
+        def switch_first(*args):
+            nonlocal switched
+            switched = True
+            _git(b, "switch", operator)
+            return advance(*args)
+
+        monkeypatch.setattr(sync_mod, "_advance_live", switch_first)
+        result = (pull_ff_only(detect(b)) if route == "ff-only"
+                  else sync(detect(b), pull=True, push=False, timeout=60.0))
+
+        assert switched
+        assert _git(b, "symbolic-ref", "--short", "HEAD").stdout.strip() == operator
+        assert _git(b, "show-ref", "--heads").stdout == before
+        assert not result.ok and not result.pulled
+        assert "HEAD changed during integration" in result.detail
+        assert not _git(b, "status", "--porcelain").stdout
+
+    def test_head_moved_between_start_and_checkout_is_REFUSED(self, synced_pair, monkeypatch):
+        """A real live commit during replay must cause the ref transaction to fail."""
         a, b = synced_pair
         self._diverge(a, b, conflict=False)
         real = sync_mod.run_git
@@ -2142,31 +2745,59 @@ class TestTheLiveTreeOnlyFastForwards:
             "the racing commit's file was discarded — exactly what the refusal "
             "exists to prevent")
 
-    def test_a_killed_runs_leftovers_are_swept_by_the_NEXT_sync(self, synced_pair):
-        """#158 step 2. `_reap_integration` runs in a `finally`, which covers
-        every exit the process survives — but not a SIGKILL or a reboot. So the
-        next sync sweeps, and that sweep was DEAD CODE until mutation testing
-        showed the function was defined and never called.
-
-        Unconditional rather than flag-gated: leftovers can predate a disarm, and
-        a sweep that only ran while armed would strand exactly the debris a
-        backout leaves behind.
-        """
+    @pytest.mark.parametrize("state", ["gone", "moved", "returned", "active", "unreadable", "refused"])
+    def test_a_killed_runs_leftovers_are_swept_by_the_NEXT_sync(
+            self, synced_pair, monkeypatch, state):
+        """#158, #271. Capture a real engine registration before replay. Simulate
+        a lost process by exhausting its budget, including the finally block."""
         a, b = synced_pair
-        # Debris a killed run leaves: a tmp branch and a registered worktree whose
-        # directory is gone.
-        _git(b, "branch", "tmp/integrate-1700000000")
-        ghost = b.parent / "ghost-worktree"
-        _git(b, "worktree", "add", "--detach", str(ghost), "HEAD")
-        shutil.rmtree(ghost)                     # the directory dies, admin stays
-        assert "tmp/integrate-1700000000" in _git(b, "branch", "--list").stdout
+        self._diverge(a, b, conflict=False)
+        real = sync_mod.run_git
+        worktrees = []
 
-        sync(detect(b), pull=False, push=False, timeout=60.0)
+        def expire(root, *args, **kwargs):
+            if args[0] == "rebase":
+                worktrees.append(root)
+            if worktrees:
+                raise SyncTimeout("deadline expired")
+            return real(root, *args, **kwargs)
 
-        assert "tmp/integrate-" not in _git(b, "branch", "--list").stdout, (
-            "a killed run's temporary branch survived the next sync")
-        assert "ghost-worktree" not in _git(b, "worktree", "list").stdout, (
-            "a killed run's worktree registration survived the next sync")
+        with monkeypatch.context() as patch:
+            patch.setattr(sync_mod, "run_git", expire)
+            assert not sync(detect(b), pull=True, push=False).ok
+        wt, = worktrees
+        assert _git(wt, "branch", "--show-current").stdout == ""
+        if state in ("moved", "returned"):
+            _git(wt, "commit", "--allow-empty", "-m", "rescued work")
+            if state == "returned":
+                _git(wt, "switch", "--detach", "HEAD^")
+        if state != "active":
+            shutil.rmtree(wt)  # The registration survives the directory.
+        if state == "refused":
+            _git(b, "switch", "-c", "docs/side")
+        if state == "unreadable":
+            def failed_listing(root, *args, **kwargs):
+                result = real(root, *args, **kwargs)
+                if args[:2] == ("worktree", "list"):
+                    result.returncode = 1  # Even plausible stdout is unusable.
+                return result
+
+            monkeypatch.setattr(sync_mod, "run_git", failed_listing)
+
+        # An unrelated registration whose directory is gone must survive too.
+        other = b.parent / ".claudron-integrate-operator"
+        _git(b, "worktree", "add", "--detach", str(other), "HEAD")
+        shutil.rmtree(other)
+        before = _git(b, "worktree", "list", "--porcelain").stdout
+        assert str(wt) in before
+        result = sync(detect(b), pull=False, push=False)
+        assert result.ok == (state != "refused"), result.detail
+        after = _git(b, "worktree", "list", "--porcelain").stdout
+        assert str(other) in after
+        if state == "gone":
+            assert str(wt) not in after
+        else:
+            assert after == before
 
 
 class TestCommitPathsCommitsOnlyItsPaths:
@@ -2563,13 +3194,10 @@ class TestANameReadsAsItsBytes:
         assert _killed_rebase(root, root / ".git", 10.0) is False
 
     @pytest.mark.parametrize("quote", [None, "false"])
-    def test_a_stopped_revert_on_one_leaves_the_commit_failed_not_raised(self, synced_pair, quote):
-        """`git commit` writes a `U` line with the file's bytes on stdout for each unmerged file,
-        whatever core.quotePath says. sync reads a commit's stdout as git's messages, so in a
-        vault where a revert stopped on a conflict (a state sync does not refuse) its commit
-        fails with git's message, and the revert stays as the person left it."""
+    @pytest.mark.parametrize("raw", [b"_shared/knowledge/by-hand-\xff.md", b"_shared/knowledge/ordinary.md"])
+    def test_a_stopped_revert_on_one_leaves_the_commit_failed_not_raised(self, synced_pair, quote, raw):
+        """A stopped revert still reports an unmerged commit error for non-UTF-8 names."""
         a, _ = synced_pair
-        raw = b"_shared/knowledge/by-hand-\xff.md"
         rel = self._write(a, raw, "one\n")
         _git(a, "add", rel)
         _git(a, "commit", "-m", "one")
