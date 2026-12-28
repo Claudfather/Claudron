@@ -1768,6 +1768,19 @@ class TestTheLiveTreeOnlyFastForwards:
             "2026-09-09 failure re-created")
         assert not (b / ".git" / "rebase-merge").exists(), "markers in the live tree"
 
+    def test_retry_of_same_conflict_keeps_one_checkout(self, synced_pair):
+        a, b = synced_pair
+        self._diverge(a, b, conflict=True)
+        first = sync(detect(b), push=False)
+        wt, = b.parent.glob(".claudron-integrate-*")
+        (wt / "operator.md").write_text("in progress\n")
+        retry = sync(detect(b), push=False)
+        assert not first.ok and not retry.ok
+        assert retry.quarantined == first.quarantined and retry.quarantined
+        assert list(b.parent.glob(".claudron-integrate-*")) == [wt]
+        assert wt.name in retry.detail
+        assert (wt / "operator.md").read_text() == "in progress\n"
+
     def _block_the_replay(self, b: Path, tmp_path: Path, *,
                           touch_live: str | None = None) -> Path:
         """Wire a merge driver that BLOCKS, so the replay cannot finish.
@@ -3181,13 +3194,10 @@ class TestANameReadsAsItsBytes:
         assert _killed_rebase(root, root / ".git", 10.0) is False
 
     @pytest.mark.parametrize("quote", [None, "false"])
-    def test_a_stopped_revert_on_one_leaves_the_commit_failed_not_raised(self, synced_pair, quote):
-        """`git commit` writes a `U` line with the file's bytes on stdout for each unmerged file,
-        whatever core.quotePath says. sync reads a commit's stdout as git's messages, so in a
-        vault where a revert stopped on a conflict (a state sync does not refuse) its commit
-        fails with git's message, and the revert stays as the person left it."""
+    @pytest.mark.parametrize("raw", [b"_shared/knowledge/by-hand-\xff.md", b"_shared/knowledge/ordinary.md"])
+    def test_a_stopped_revert_on_one_leaves_the_commit_failed_not_raised(self, synced_pair, quote, raw):
+        """A stopped revert still reports an unmerged commit error for non-UTF-8 names."""
         a, _ = synced_pair
-        raw = b"_shared/knowledge/by-hand-\xff.md"
         rel = self._write(a, raw, "one\n")
         _git(a, "add", rel)
         _git(a, "commit", "-m", "one")

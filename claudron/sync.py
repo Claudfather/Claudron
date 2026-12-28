@@ -396,9 +396,6 @@ def _interrupted_state(root: Path, git_dir: Path | None, t: float) -> str | None
             ("rebase-merge", "a rebase is stopped part-way"),
             ("rebase-apply", "a rebase or `git am` is stopped part-way"),
             ("MERGE_HEAD", "a merge is in progress"),
-            ("CHERRY_PICK_HEAD", "a cherry-pick is in progress"),
-            ("REVERT_HEAD", "a revert is in progress"),
-            ("sequencer", "a cherry-pick or revert sequence is in progress"),
         ):
             if (git_dir / marker).exists():
                 return what
@@ -406,6 +403,13 @@ def _interrupted_state(root: Path, git_dir: Path | None, t: float) -> str | None
                timeout=t).returncode != 0:
         return "HEAD is detached"
     return None
+
+
+def _sync_interruption(root: Path, git_dir: Path, t: float) -> str | None:
+    """Sync must also leave a staged cherry-pick or revert for its operator."""
+    from .runs import _stopped_pick
+
+    return _interrupted_state(root, git_dir, t) or _stopped_pick(git_dir)
 
 
 REBASE_MARKERS = ("rebase-merge", "rebase-apply")
@@ -1321,7 +1325,7 @@ def _advance_live(root: Path, start: str, branch: str, tip: str, t: float) -> st
             if txn is None:
                 return "could not lock the live branch for integration"
             # A merge may have started during fetch without changing HEAD.
-            interrupted = _interrupted_state(root, git_dir, t)
+            interrupted = _sync_interruption(root, git_dir, t)
             if interrupted:
                 return f"refusing to integrate: {interrupted}"
             # Refuse ordinary overlapping edits before creating a recovery
@@ -1414,6 +1418,35 @@ fi
         yield private
 
 
+def _retained_conflict(root: Path, start: str, up: str, t: float) -> tuple[str, list[str]] | None:
+    """Do not allocate a full checkout on every retry of the same conflict."""
+    common = run_git(root, "rev-parse", "--git-common-dir", timeout=t)
+    if common.returncode or not common.stdout.strip():
+        raise SyncError("could not inspect retained integrations")
+    records = root / common.stdout.removesuffix("\n") / "worktrees"
+    if not records.is_dir():
+        return None
+    for admin in records.iterdir():
+        try:
+            if admin.is_symlink() or not (admin / "locked").is_file():
+                continue
+            if (admin / "locked").read_bytes().strip() != (_INTEGRATION_OWNER + start).encode():
+                continue
+            replay = _rebase_marker_dir(admin)
+            if replay is None or (replay / "onto").read_bytes().strip() != up.encode():
+                continue
+            wt = Path(os.fsdecode((admin / "gitdir").read_bytes().rstrip(b"\n"))).parent
+            if (wt.parent != root.resolve().parent or not wt.name.startswith(_INTEGRATION_PREFIX)
+                    or not wt.is_dir()):
+                continue
+            diff = run_git(admin, "diff", "--cached", "--name-only", "--diff-filter=U", "-z", timeout=t)
+            if not diff.returncode and diff.stdout:
+                return wt.name, [path for path in diff.stdout.split("\0") if path]
+        except FileNotFoundError:
+            continue
+    return None
+
+
 def _integrate_in_worktree(root: Path, t: float, authorized: str,
                             upstream: tuple[str, str, str]) -> tuple[bool, str, list[str]]:
     """Integrate the upstream WITHOUT ever rebasing the live tree (#158 phase 1).
@@ -1462,6 +1495,14 @@ def _integrate_in_worktree(root: Path, t: float, authorized: str,
         return not error, error, []
 
     # --- genuinely divergent: integrate OFF the live tree -------------------
+    try:
+        retained = _retained_conflict(root, start, up, t)
+    except OSError as exc:
+        return False, f"could not inspect retained integrations: {exc}", []
+    if retained:
+        name, paths = retained
+        return False, (f"integration still conflicted in {escape_controls(name)}; "
+                       f"the live tree was never touched: {name_paths(paths)}"), paths
     wt = Path(tempfile.mkdtemp(prefix=_INTEGRATION_PREFIX, dir=root.resolve().parent))
     reserved = wt.lstat()
     tip = ""
@@ -1490,7 +1531,7 @@ def _integrate_in_worktree(root: Path, t: float, authorized: str,
         if rebased.returncode != 0:
             unmerged = [p for p in run_git(wt, "diff", "--name-only", "--diff-filter=U", "-z",
                                            timeout=t).stdout.split("\0") if p]
-            return False, ("integration conflicted; the live tree was never touched "
+            return False, (f"integration conflicted in {wt.name}; the live tree was never touched "
                            "(no markers) — resolve on the default branch and re-run: "
                            f"{name_paths(unmerged) or 'unknown paths'}"), unmerged
 
@@ -1577,8 +1618,14 @@ def sync(
         # while every check anyone ran reported the tree clean (#147).
         # Reporting and stopping is the whole remedy: repairing a stopped
         # rebase stays the human's call, exactly as on the conflict path below.
-        interrupted = _interrupted_state(root, git_dir, t)
+        interrupted = _sync_interruption(root, git_dir, t)
         if interrupted:
+            # Preserve the unmerged-path diagnostic without attempting a
+            # commit that could consume a freshly staged resolution.
+            if "cherry-pick" in interrupted or "revert" in interrupted:
+                conflicts = run_git(root, "ls-files", "--unmerged", "-z", timeout=t)
+                if not conflicts.returncode and conflicts.stdout:
+                    result.commit_error = "unmerged files prevent a commit"
             result.detail = (
                 f"refusing to sync: {interrupted} — nothing was written; "
                 "resolve the repository first"
@@ -1759,7 +1806,7 @@ def sync(
                     # A timeout OUTSIDE the worktree rebase (fetch, the plain
                     # fast-forward, the final checkout) is still a reported result,
                     # never a raise past the failure handler (#147 defect 3).
-                    left = _interrupted_state(root, git_dir, t)
+                    left = _sync_interruption(root, git_dir, t)
                     result.detail = _detail(
                         f"{exc} — {left}; left for the human"
                         if left
@@ -1921,7 +1968,7 @@ def pull_ff_only(vault: Vault, *, timeout: float | None = None) -> SyncResult:
 
     # Serialize with captures while Git updates the checkout.
     with vault_write_lock(vault):
-        interrupted = _interrupted_state(root, git_dir, t)
+        interrupted = _sync_interruption(root, git_dir, t)
         if interrupted:
             result.detail = (
                 f"refusing to pull: {interrupted} — nothing was written; "
@@ -2151,7 +2198,7 @@ def check(vault: Vault, *, timeout: float | None = None,
 
     r = CheckResult(last_sync_ok_at=last_ok)
     try:
-        r.interrupted = _interrupted_state(root, git_dir, t)
+        r.interrupted = _sync_interruption(root, git_dir, t)
         if r.interrupted and any(reason in r.interrupted for reason in
                                  ("claudron-index-pending", "cherry-pick", "revert")):
             r.detail = r.interrupted
