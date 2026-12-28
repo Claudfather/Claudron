@@ -2345,7 +2345,8 @@ class TestTheLiveTreeOnlyFastForwards:
         assert _git(wt, "log", "-1", "--format=%s").stdout.strip() == "operator after cleanup"
 
     @pytest.mark.skipif(os.name != "posix", reason="POSIX transaction hook")
-    def test_detached_commit_between_picks_never_reaches_live_branch(self, synced_pair):
+    @pytest.mark.parametrize("attach", [False, True])
+    def test_detached_commit_between_picks_never_reaches_live_branch(self, synced_pair, attach):
         a, b = synced_pair
         self._diverge(a, b, conflict=False)
         (b / "last.md").write_text("last pick\n")
@@ -2355,18 +2356,22 @@ class TestTheLiveTreeOnlyFastForwards:
         hook = b / ".git/hooks/reference-transaction"
         # Pause the sequencer after its first pick. A separate Git command
         # with its own reflog action changes the detached tip before the next.
-        hook.write_text("""#!/bin/sh
+        intervention = ("checkout -b operator" if attach else "commit --allow-empty -m operator")
+        hook.write_text(f"""#!/bin/sh
 test "$1" = committed && grep -q ' HEAD$' || exit 0
 test "$(git log -1 --format=%s)" = "b side" || exit 0
 test "$(git rev-parse HEAD^)" = "$(git rev-parse origin/main)" || exit 0
 unset GIT_REFLOG_ACTION GIT_INDEX_FILE
-git -c core.hooksPath=/dev/null -c user.name=t -c user.email=t@t commit --allow-empty -m operator
+git -c core.hooksPath=/dev/null -c user.name=t -c user.email=t@t {intervention}
 """)
         hook.chmod(0o755)
         remote = _git(a, "rev-parse", "HEAD").stdout
         result = sync(detect(b))
         wt, = b.parent.glob(".claudron-integrate-*")
-        assert _git(wt, "log", "-2", "--format=%s").stdout.splitlines() == ["last pick", "operator"]
+        if attach:
+            assert _git(b, "log", "-1", "--format=%s", "operator").stdout.strip() == "b side"
+        else:
+            assert _git(wt, "log", "-2", "--format=%s").stdout.splitlines() == ["last pick", "operator"]
         assert not result.ok
         assert _git(b, "rev-parse", "HEAD").stdout == before
         assert _git(a, "ls-remote", "origin", "refs/heads/main").stdout.split()[0] == remote.strip()

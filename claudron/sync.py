@@ -26,6 +26,7 @@ import json
 import locale
 import os
 import re
+import shlex
 import shutil
 import signal
 import socket
@@ -274,6 +275,7 @@ def _line_ends(text: str) -> str:
 
 def run_git(root: Path, *args: str, timeout: float | None = None,
             stdout_is_data: bool = True, index_file: Path | None = None,
+            replay_hooks: Path | None = None,
             checkout: tuple[os.stat_result, Path] | None = None) -> subprocess.CompletedProcess:
     """The package git invoker: guarded subprocess with SyncError-typed
     environment failures (git missing/not executable, timeouts). Interactive
@@ -315,6 +317,8 @@ def run_git(root: Path, *args: str, timeout: float | None = None,
         # A user's rebase.updateRefs=true would move other local branches
         # pointing at commits replayed even in a detached worktree.
         prefix.extend(("-c", "rebase.updateRefs=false", "-c", "core.logAllRefUpdates=true"))
+        if replay_hooks is not None:
+            prefix.extend(("-c", f"core.hooksPath={replay_hooks}"))
     env = None
     if index_file is not None:
         env = {**os.environ, "GIT_INDEX_FILE": str(index_file)}
@@ -1365,6 +1369,44 @@ def _upstream(root: Path, authorized: str, t: float) -> tuple[str, str, str] | N
     return ref, remote, target.removeprefix("refs/heads/")
 
 
+@contextmanager
+def _replay_hooks(wt: Path, t: float):
+    """Veto branch updates from the sequencer, including a newly attached HEAD.
+
+    A checkout between picks can attach an operator branch while replay is
+    running. Only the replay process uses this hook directory. Keep the
+    repository's existing hooks and forward allowed transactions unchanged.
+    """
+    hooks = run_git(wt, "rev-parse", "--path-format=absolute", "--git-path", "hooks", timeout=t)
+    original = Path(hooks.stdout.removesuffix("\n"))
+    if hooks.returncode or not original.is_absolute():
+        raise SyncError("could not resolve the replay hooks")
+    with tempfile.TemporaryDirectory(prefix="claudron-replay-") as directory:
+        private = Path(directory)
+        guard = private / "reference-transaction"
+        if original.is_dir():
+            for hook in original.iterdir():
+                if hook.name != guard.name and os.access(hook, os.X_OK) and hook.is_file():
+                    # Execute the original path so hooks can find sibling files.
+                    forward = private / hook.name
+                    forward.write_text(f'#!/bin/sh\nexec {shlex.quote(str(hook))} "$@"\n')
+                    forward.chmod(0o700)
+        guard.write_text("""#!/bin/sh
+updates=$(cat) || exit 1
+if test "$1" = prepared; then
+    case "$updates" in *" refs/heads/"*) exit 1 ;; esac
+fi
+original=""" + shlex.quote(str(original / guard.name)) + """
+if test -x "$original"; then
+    printf '%s\\n' "$updates" | "$original" "$@"
+fi
+""")
+        guard.chmod(0o700)
+        if not os.access(guard, os.X_OK):
+            raise SyncError("could not protect replay against branch updates")
+        yield private
+
+
 def _integrate_in_worktree(root: Path, t: float, authorized: str,
                             upstream: tuple[str, str, str]) -> tuple[bool, str, list[str]]:
     """Integrate the upstream WITHOUT ever rebasing the live tree (#158 phase 1).
@@ -1426,7 +1468,11 @@ def _integrate_in_worktree(root: Path, t: float, authorized: str,
         # Replay on the worktree's private detached HEAD. The second argument
         # can name a branch, even one named like a full SHA. ^0 forces a commit.
         try:
-            rebased = run_git(wt, "rebase", up, f"{start}^0", timeout=t, stdout_is_data=False)
+            with _replay_hooks(wt, t) as hooks:
+                rebased = run_git(wt, "rebase", up, f"{start}^0", timeout=t,
+                                  stdout_is_data=False, replay_hooks=hooks)
+        except OSError as exc:
+            return False, f"could not prepare protected replay: {exc}", []
         except SyncTimeout:
             # THE KILL PATH, and the reason this design exists: the live tree was
             # never touched, so there is nothing to abort, nothing to repair, and
