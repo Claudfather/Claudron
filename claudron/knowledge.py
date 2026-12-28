@@ -43,6 +43,7 @@ from .vault import (
     iter_markdown_files,
     note_tiers,
     parse_frontmatter,
+    read_vault_text,
 )
 
 # ── data models ───────────────────────────────────────────────────────
@@ -107,12 +108,12 @@ def _derive_title(stem: str) -> str:
 # ── tier walking ─────────────────────────────────────────────────────
 
 
-def walk_knowledge_tier(base: Path, tier: str) -> list[KnowledgeDoc]:
-    """Recursively collect knowledge docs under *base*. Public: the session
+def walk_knowledge_tier(base: Path, tier: str, root: Path) -> list[KnowledgeDoc]:
+    """Recursively collect knowledge docs under *base*, a folder of the vault at *root*. Public: the session
     layer walks project tiers through this (membership, not relevance)."""
     docs: list[KnowledgeDoc] = []
-    for md_path in iter_markdown_files(base):
-        doc = _parse_doc(md_path, tier)
+    for md_path in iter_markdown_files(base, root):
+        doc = _parse_doc(md_path, tier, root)
         if doc is not None:
             docs.append(doc)
     return docs
@@ -127,8 +128,8 @@ def _stamp(fm: dict) -> str:
     return str(fm.get("updated") or fm.get("created") or "")
 
 
-def _parse_doc(path: Path, tier: str) -> KnowledgeDoc | None:
-    text = _read_note(path)
+def _parse_doc(path: Path, tier: str, root: Path) -> KnowledgeDoc | None:
+    text = _read_note(path, root)
     if text is None or has_conflict_markers(text):
         return None  # quarantined until a human resolves (stateless)
     fm, body = parse_frontmatter(text)
@@ -315,9 +316,10 @@ def refresh_index(vault: Vault) -> dict:
         return _refresh_index(vault, _read_index_raw(vault))
 
 
-def _read_note(md: Path) -> str | None:
+def _read_note(md: Path, root: Path) -> str | None:
+    """A note's text; ``None`` when it can't be read or does not lie in the vault itself."""
     try:
-        return md.read_text(encoding="utf-8")
+        return read_vault_text(md, root)
     except (OSError, UnicodeError):
         return None
 
@@ -325,8 +327,8 @@ def _read_note(md: Path) -> str | None:
 def _iter_indexable(vault: "Vault"):
     """Readable notes outside quarantine, for divergence and doctor."""
     for base, tier in note_tiers(_scan_vault(vault.root)):
-        for md in iter_markdown_files(base):
-            text = _read_note(md)
+        for md in iter_markdown_files(base, vault.root):
+            text = _read_note(md, vault.root)
             if text is not None and not has_conflict_markers(text):
                 yield md, tier, text
 
@@ -351,7 +353,7 @@ def _refresh_index(vault: Vault, cached: dict | None) -> dict:
                 quarantine[path] = stamp
                 continue
         md = vault.root / path
-        text = _read_note(md)
+        text = _read_note(md, vault.root)
         if text is None:
             continue  # no row or stamp: retry on the next check
         if has_conflict_markers(text):
@@ -453,7 +455,7 @@ def index_divergence(vault: "Vault", *, quarantined: set[str] | None = None) -> 
         on_disk = {
             rel
             for base, _tier in note_tiers(_scan_vault(vault.root))
-            for md in iter_markdown_files(base)
+            for md in iter_markdown_files(base, vault.root)
             if (rel := str(md.relative_to(vault.root))) not in skip
         }
     else:
@@ -675,7 +677,7 @@ def lookup(
         ):
             break
         doc_path = vault.root / entry["path"]
-        doc = _parse_doc(doc_path, entry.get("tier", "shared"))
+        doc = _parse_doc(doc_path, entry.get("tier", "shared"), vault.root)
         # A warm index can still describe a note's old status or maturity.
         # Check the file we will actually return before accepting its score.
         if doc is None or doc.note_type == "person" or _is_doc_excluded(
@@ -744,20 +746,20 @@ def _collect_all_docs(
 
     # Project-local (most specific)
     if project and project in vault.projects:
-        docs.extend(walk_knowledge_tier(vault.projects[project], f"project:{project}"))
+        docs.extend(walk_knowledge_tier(vault.projects[project], f"project:{project}", vault.root))
     elif not restrict_tiers:
         # No project scope — include all projects at lower priority
         for name, proj_path in vault.projects.items():
-            docs.extend(walk_knowledge_tier(proj_path, f"project:{name}"))
+            docs.extend(walk_knowledge_tier(proj_path, f"project:{name}", vault.root))
 
     # Fleet shared
     if fleet and fleet in vault.fleets:
         fleet_shared = vault.fleets[fleet] / "shared"
-        docs.extend(walk_knowledge_tier(fleet_shared, f"fleet:{fleet}"))
+        docs.extend(walk_knowledge_tier(fleet_shared, f"fleet:{fleet}", vault.root))
 
     # Vault shared (always)
     for subdir in SHARED_SUBDIRS:
-        docs.extend(walk_knowledge_tier(vault.shared / subdir, "shared"))
+        docs.extend(walk_knowledge_tier(vault.shared / subdir, "shared", vault.root))
 
     if restrict_tiers:
         return docs
@@ -773,7 +775,7 @@ def _collect_all_docs(
     recognized = vault.recognized_top_level
     for d in _child_dirs(vault.root):
         if d.name not in recognized:
-            docs.extend(walk_knowledge_tier(d, f"other:{d.name}"))
+            docs.extend(walk_knowledge_tier(d, f"other:{d.name}", vault.root))
 
     return docs
 
@@ -927,7 +929,7 @@ def _read_note_parts(vault: "Vault", rel_path: str) -> tuple[dict, str]:
     Quarantined (conflict-marker) notes are not part of the graph, matching the
     index build."""
     try:
-        text = (vault.root / rel_path).read_text()
+        text = read_vault_text(vault.root / rel_path, vault.root)
     except OSError:
         return {}, ""
     if has_conflict_markers(text):

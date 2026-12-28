@@ -152,6 +152,14 @@ The tree is normative. Beyond what its comments state:
   none of those notes and does not push: they stay on disk, left behind, for a
   later sync. Run the first sync after listing a large directory from the CLI
   (`claudron sync`); later runs read only the notes changed since.
+- **Notes are files in the vault itself.** Search, recall and its briefs, the
+  graph, whole-vault `validate` and `doctor` read regular files below the vault
+  root and follow no symbolic link there, as `review`, `capture` and `amend`
+  already do. A linked note is left out, and so is everything in a linked hub,
+  tier, project, team or other folder. A linked `CONVENTIONS.md`, `me.md` or
+  `TAGS.yaml` counts as absent. `doctor` counts the links that keep something out
+  and names the first (`D011`). The vault itself can still be chosen through a
+  link, and `claudron validate PATH` still checks what you point it at.
 - **The vault-root `.gitignore` keeps machine droppings out of history** (#182,
   F9) when files are committed by hand: `**/runtime/` (any depth, a nested
   fleet's `runtime/` too), `**/data/events/fleet-*.jsonl`,

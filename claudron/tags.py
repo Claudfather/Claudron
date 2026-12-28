@@ -28,7 +28,7 @@ from pathlib import Path
 import yaml
 
 from .schema import _as_str_list
-from .vault import Vault
+from .vault import Vault, is_vault_file, read_vault_text
 
 REGISTRY = "TAGS.yaml"
 FACETS = ("domain", "tech", "repo", "fleet", "team")
@@ -85,11 +85,11 @@ def registry_path(vault: Vault) -> Path:
 def load(vault: Vault) -> Registry | None:
     """The vault's registry, or ``None`` when it has none. A malformed file loads what it can and says why."""
     path = registry_path(vault)
-    if not path.is_file():
+    if not is_vault_file(path, vault.root):
         return None
     reg = Registry(path)
     try:
-        data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+        data = yaml.safe_load(read_vault_text(path, vault.root)) or {}
     except (OSError, yaml.YAMLError) as exc:
         reg.problems.append(f"unreadable: {str(exc).splitlines()[0][:160]}")
         return reg

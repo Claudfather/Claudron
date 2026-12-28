@@ -671,6 +671,7 @@ vendor source; support for unobserved events is not promised by this snippet.
     | `D008` | warning | Tracked files match the ignore rules, so they keep being committed — a human decides (`git rm --cached`) | no |
     | `D009` | warning | *(per host)* A checked settings file's hook entries do not match the current snippet shape: an event with no claudron entry or with two, an entry with no `--vault`, or any other difference; or a declared settings file is missing or unreadable | no |
     | `D010` | error / warning | *(per host)* A hook entry will not reach a vault from where it runs. Error: its executable does not exist, its address resolves to nothing, or walk-up from the address binds another vault. Warning: its executable is a bare name, its address is not absolute, it resolves to a vault other than the one diagnosed, or it lies inside the diagnosed vault but is not its root | no |
+    | `D011` | warning | Links below the vault root keep notes out of search and briefs: how many files or folders are linked, and the first one's path (VAULT-STRUCTURE.md) | no |
 
   - **The per-host checks** (`D009`, `D010`, #204). A vault's hooks live in a
     Claude Code settings file on each host, outside the vault, so doctor checks

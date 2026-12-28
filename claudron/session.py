@@ -19,7 +19,7 @@ from pathlib import Path
 
 from .knowledge import KnowledgeDoc, _is_doc_excluded, fenced_lines, lookup, walk_knowledge_tier
 from .schema import MATURITY_VALUES, count_tokens, has_conflict_markers, is_reviewed, parse_note, vocab_value
-from .vault import PERSONAL_HUB, Vault, _is_identity_root
+from .vault import PERSONAL_HUB, Vault, _is_identity_root, is_vault_file, read_vault_text
 
 # Whole-brief hard cap, in schema.count_tokens's unit and checked on the brief as it is
 # injected, its line breaks included (count_tokens proxy, same as
@@ -143,8 +143,8 @@ def recall(
     conventions = None
     conventions_unreviewed = None
     conv_path = vault.shared / "CONVENTIONS.md"
-    if conv_path.is_file():
-        text = conv_path.read_text(encoding="utf-8")
+    if is_vault_file(conv_path, vault.root):
+        text = read_vault_text(conv_path, vault.root)
         # Quarantine applies here too: CONVENTIONS.md is outside the tier
         # walker (always loaded, not retrieved), so the parse-time guard never
         # sees it — without this check a conflicted CONVENTIONS.md would
@@ -183,7 +183,7 @@ def recall(
     if member_dir is not None:
         # A person note put here by hand (W109) is still never a recall result (#200 §2).
         docs = (
-            doc for doc in walk_knowledge_tier(member_dir, member_tier)
+            doc for doc in walk_knowledge_tier(member_dir, member_tier, vault.root)
             if doc.note_type != "person" and not _is_doc_excluded(doc, as_of=effective_day)
         )
         entries = sorted(
@@ -261,9 +261,9 @@ def _about_me(vault: Vault) -> str | None:
     if os.environ.get("BOT_NAME"):
         return None
     path = vault.root / ME_NOTE
-    if not path.is_file():
+    if not is_vault_file(path, vault.root):
         return None
-    text = path.read_text()
+    text = read_vault_text(path, vault.root)
     if has_conflict_markers(text):
         return None
     fm, body, _ = parse_note(text)

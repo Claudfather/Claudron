@@ -7,8 +7,10 @@ for ``.git/``).
 
 from __future__ import annotations
 
+import errno
 import fnmatch
 import os
+import stat
 from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import date, datetime
@@ -142,16 +144,72 @@ SCHEMA_VERSION = 10  # bump when index.json entry shape OR what is indexed chang
 _SKIP_NAMES = NON_NOTE_FILES | {"CONVENTIONS.md"}
 
 
-def iter_markdown_files(base: Path, *, skip_non_notes: bool = True):
-    """Yield .md file paths under *base*, skipping non-note files (``_SKIP_NAMES``).
+def first_link(path: Path, root: Path) -> Path | None:
+    """The first part of *path* below *root* that is a link, or ``None``. Links above *root* don't count,
+    so a vault chosen through one reads like any other."""
+    for part in path.relative_to(root).parts:
+        root = root / part
+        if root.is_symlink():
+            return root
+    return None
+
+
+def lies_in_vault(path: Path, root: Path) -> bool:
+    """True iff *path* is reached from the vault's *root* through no link and no ``..``: the one rule for
+    everything a reader opens or walks (#289). Pass *path* **unresolved**, like :func:`is_within_root`,
+    the stricter check of the write paths."""
+    if not path.is_relative_to(root) or ".." in path.relative_to(root).parts:
+        return False
+    return first_link(path, root) is None
+
+
+def is_vault_file(path: Path, root: Path) -> bool:
+    """True iff *path* is a regular file that lies in the vault itself (:func:`lies_in_vault`)."""
+    try:
+        return lies_in_vault(path, root) and stat.S_ISREG(path.lstat().st_mode)
+    except (OSError, ValueError):
+        return False
+
+
+def read_vault_text(path: Path, root: Path) -> str:
+    """The text of a vault file. Anything else (:func:`is_vault_file`) raises ``OSError`` and is not opened."""
+    if not is_vault_file(path, root):
+        raise OSError(errno.ELOOP, "not a regular file in the vault itself", str(path))
+    with open(path, encoding="utf-8",
+              opener=lambda name, flags: os.open(name, flags | getattr(os, "O_NOFOLLOW", 0))) as fh:
+        return fh.read()
+
+
+def _entries_below(base: Path) -> Iterator[tuple[Path, os.DirEntry]]:
+    """Every entry below *base*, hidden ones included. No link is entered."""
+    folders = [base]
+    while folders:
+        folder = folders.pop()
+        try:
+            with os.scandir(folder) as listing:
+                entries = list(listing)
+        except OSError:
+            continue
+        for entry in entries:
+            path = folder / entry.name
+            if entry.is_dir(follow_symlinks=False):
+                folders.append(path)
+            yield path, entry
+
+
+def iter_markdown_files(base: Path, root: Path, *, skip_non_notes: bool = True):
+    """Yield the .md files under *base*, a folder of the vault at *root*, skipping non-note files
+    (``_SKIP_NAMES``). Only regular files that lie in the vault itself: a link is never followed,
+    and nothing is listed below a *base* that is reached through one.
 
     ``skip_non_notes=False`` yields those too. The quarantine scan is the one
     caller that wants them: ``_SKIP_NAMES`` drops ``CONVENTIONS.md``, and a
     conflicted CONVENTIONS.md is the file that matters most to catch.
     """
-    if not base.is_dir():
+    if not lies_in_vault(base, root) or not base.is_dir():
         return
-    for md in sorted(base.rglob("*.md")):
+    for md in sorted(path for path, entry in _entries_below(base)
+                     if entry.name.endswith(".md") and entry.is_file(follow_symlinks=False)):
         if not skip_non_notes or md.name not in _SKIP_NAMES:
             yield md
 
@@ -444,7 +502,7 @@ def _scan_vault(root: Path) -> Vault:
     # Discover projects/
     projects: dict[str, Path] = {}
     projects_dir = root / "projects"
-    if projects_dir.is_dir():
+    if projects_dir.is_dir() and not projects_dir.is_symlink():
         projects = {d.name: d for d in _child_dirs(projects_dir, skip=frozenset())}
 
     # Discover fleet overlays (dirs containing fleet.yaml) and opt-in system
@@ -459,10 +517,11 @@ def _scan_vault(root: Path) -> Vault:
             # System container: record it and defer its nested fleets. The
             # container itself is never a flat fleet.
             systems[d.name] = d
-            nested.extend(
-                (sub.name, sub) for sub in _child_dirs(d)
-                if (sub / "fleet.yaml").is_file()
-            )
+            if not d.is_symlink():  # what a link leads to is not listed (lies_in_vault)
+                nested.extend(
+                    (sub.name, sub) for sub in _child_dirs(d)
+                    if (sub / "fleet.yaml").is_file()
+                )
             continue
         if (d / "fleet.yaml").is_file():
             fleets[d.name] = d
@@ -563,6 +622,22 @@ def note_tiers(vault: Vault) -> Iterator[tuple[Path, str]]:
             yield d, f"other:{d.name}"
 
 
+def left_out_links(vault: Vault) -> list[str]:
+    """The links that keep something out of search and briefs, vault-relative and sorted: a tier or a folder
+    above one, a folder or a note inside one, and the hub's own files. ``doctor`` counts them (D011).
+    A link is named, never followed. One that no reader would have opened (a picture, a fleet's
+    ``library/``, a hidden folder) is not among them."""
+    root = vault.root
+    tiers = [base for base, _tier in note_tiers(vault)]
+    found = {first_link(path, root) for path in (
+        vault.shared, root / "projects", vault.shared / "CONVENTIONS.md", vault.shared / "TAGS.yaml", *tiers)}
+    for base in tiers:
+        if lies_in_vault(base, root) and base.is_dir():
+            found.update(path for path, entry in _entries_below(base) if entry.is_symlink() and (
+                os.path.isdir(path) or entry.name.endswith(".md") and entry.name not in _SKIP_NAMES))
+    return sorted(str(path.relative_to(root)) for path in found if path is not None)
+
+
 def backfill_updated(root: Path) -> int:
     """Backfill missing ``updated`` from file mtime across adopted notes.
 
@@ -581,7 +656,7 @@ def backfill_updated(root: Path) -> int:
         return 0
     touched = 0
     for base, _tier in note_tiers(vault):
-        for md in iter_markdown_files(base):
+        for md in iter_markdown_files(base, vault.root):
             text = md.read_text()
             fm, _, err = parse_note(text)
             if err is not None or not fm or "updated" in fm:
@@ -612,7 +687,7 @@ def status(vault: Vault, *, stale_days: int = 90) -> dict:
         if not base.is_dir():
             tiers[name] = {"docs": 0, "stale": 0, "path": str(base)}
             return
-        for md in iter_markdown_files(base):
+        for md in iter_markdown_files(base, vault.root):
             docs += 1
             if _is_stale(md, today, stale_days):
                 stale += 1
@@ -739,12 +814,11 @@ def vault_markdown_files(vault: Vault) -> list[Path]:
     for base, _tier in note_tiers(vault):
         found.update(
             md
-            for md in iter_markdown_files(base, skip_non_notes=False)
+            for md in iter_markdown_files(base, vault.root, skip_non_notes=False)
             if ".git" not in md.parts
         )
-    if (vault.shared / "CONVENTIONS.md").is_file():
-        found.add(vault.shared / "CONVENTIONS.md")
-    found.update(vault.root.glob("*.md"))
+    found.update(path for path in (vault.shared / "CONVENTIONS.md", *vault.root.glob("*.md"))
+                 if is_vault_file(path, vault.root))
     return sorted(found)
 
 
@@ -767,7 +841,7 @@ def scan_quarantine(vault: Vault, paths: list[str] | None = None) -> list[str]:
     hits: list[str] = []
     for md in candidates:
         try:
-            if md.is_file() and has_conflict_markers(md.read_text()):
+            if is_vault_file(md, vault.root) and has_conflict_markers(md.read_text()):
                 hits.append(str(md.relative_to(vault.root)))
         except OSError:
             continue
@@ -858,7 +932,7 @@ def index_files(vault: Vault) -> dict[str, tuple[str, list[int] | None]]:
     return {
         str(md.relative_to(vault.root)): (tier, index_stamp(md))
         for base, tier in note_tiers(_scan_vault(vault.root))
-        for md in iter_markdown_files(base)
+        for md in iter_markdown_files(base, vault.root)
     }
 
 

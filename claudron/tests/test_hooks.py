@@ -1125,21 +1125,22 @@ class TestHookRecallScope:
                 (root / "shared" / f"note-{i}.md").write_text(
                     f"---\ntitle: sample-project\nmaturity: verified\n---\n\nFrom {fleet}.\n"
                 )
-        from claudron.knowledge import build_index
+        from claudron import knowledge
         from claudron.vault import detect
 
-        build_index(detect(vault_dir))
-        read = Path.read_text
+        knowledge.build_index(detect(vault_dir))
+        read = knowledge.read_vault_text
         opened = []
 
-        def record_read(path, *args, **kwargs):
+        def record_read(path, root):
             opened.append(path)
-            return read(path, *args, **kwargs)
+            return read(path, root)
 
-        monkeypatch.setattr(Path, "read_text", record_read)
+        monkeypatch.setattr(knowledge, "read_vault_text", record_read)
         monkeypatch.setattr(sys, "stdin", io.StringIO('{"source":"startup"}'))
         assert main(["--vault", str(vault_dir), "hook", "session-start"]) == 0
         brief = capsys.readouterr().out
         assert "From chosen." in brief
         assert "From another." not in brief
+        assert vault_dir / "chosen/shared/note-0.md" in opened
         assert not any(path.is_relative_to(vault_dir / "another/shared") for path in opened)
