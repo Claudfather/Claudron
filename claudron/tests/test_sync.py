@@ -2217,6 +2217,37 @@ class TestTheLiveTreeOnlyFastForwards:
         assert _git(b, "ls-remote", "origin", "refs/heads/main").stdout.split()[0] == approved
         assert observed == [approved]
 
+    @pytest.mark.parametrize("route", ["sync", "ff-only", "replay"])
+    def test_merge_started_during_fetch_keeps_its_first_parent(self, synced_pair, monkeypatch, route):
+        a, b = synced_pair
+        _git(b, "switch", "-c", "operator")
+        (b / "operator.md").write_text("operator change\n")
+        _git(b, "add", "operator.md")
+        _git(b, "commit", "-m", "operator")
+        _git(b, "switch", "main")
+        if route == "replay":
+            self._diverge(a, b, conflict=False)
+        else:
+            _git(a, "commit", "--allow-empty", "-m", "ahead")
+            _git(a, "push", "origin", "main")
+        before = _git(b, "rev-parse", "HEAD").stdout
+        real = sync_mod.run_git
+        staged = []
+
+        def begin_merge(root, *args, **kwargs):
+            result = real(root, *args, **kwargs)
+            if args[0] == "fetch":
+                _git(b, "merge", "--no-ff", "--no-commit", "operator")
+                staged.append(_git(b, "write-tree").stdout)
+            return result
+
+        monkeypatch.setattr(sync_mod, "run_git", begin_merge)
+        result = pull_ff_only(detect(b)) if route == "ff-only" else sync(detect(b))
+        assert staged and _git(b, "rev-parse", "HEAD").stdout == before
+        assert not result.ok and not result.pushed and "merge" in result.detail
+        assert _git(b, "write-tree").stdout == staged[0]
+        assert _git(b, "rev-parse", "MERGE_HEAD").stdout == _git(b, "rev-parse", "operator").stdout
+
     def test_competing_switch_after_checkout_cannot_stage_other_files(self, synced_pair, monkeypatch):
         a, b = synced_pair
         _git(b, "switch", "-c", "other")

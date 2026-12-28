@@ -1317,6 +1317,10 @@ def _advance_live(root: Path, start: str, branch: str, tip: str, t: float) -> st
                 return "refusing to move the live tree: HEAD changed during integration"
             if txn is None:
                 return "could not lock the live branch for integration"
+            # A merge may have started during fetch without changing HEAD.
+            interrupted = _interrupted_state(root, git_dir, t)
+            if interrupted:
+                return f"refusing to integrate: {interrupted}"
             # Refuse ordinary overlapping edits before creating a recovery
             # marker. Even the first write of the real checkout can be interrupted.
             preview = run_git(root, "read-tree", "-n", "-m", "-u", start, tip,
