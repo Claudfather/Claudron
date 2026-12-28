@@ -119,13 +119,13 @@ class TestScalarFrontmatterCoercion:
             Body.
             """)
         )
-        assert _parse_doc(note, "shared").tags == ["5"]
+        assert _parse_doc(note, "shared", vault_dir).tags == ["5"]
         assert index_entry({"tags": 5}, "b", Path("t.md"), "shared", Path("."))["tags"] == ["5"]
 
     def test_parse_doc_scalar_tags_unchanged(self, vault_dir: Path):
         self._write_scalar_note(vault_dir)
         note = vault_dir / "_shared" / "knowledge" / "scalar-tagged.md"
-        assert _parse_doc(note, "shared").tags == ["singleton"]
+        assert _parse_doc(note, "shared", vault_dir).tags == ["singleton"]
 
 
 class TestScoring:
@@ -683,9 +683,9 @@ class TestRetrievalPrecision:
         opened = []
         parse = knowledge._parse_doc
 
-        def count(path, tier):
+        def count(path, tier, root):
             opened.append(path)
-            return parse(path, tier)
+            return parse(path, tier, root)
 
         monkeypatch.setattr(knowledge, "_parse_doc", count)
         assert lookup("atlas", vault, limit=1)[0].doc.title == "Atlas 11"

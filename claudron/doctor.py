@@ -55,7 +55,7 @@ from .schema import Finding, validate_path
 from .structure import StructureError, check_structure, fix_structure, is_fixable
 from .vault import (CREDENTIAL_IGNORE_RULES, F9_IGNORE_RULES, IDENTITY_FILE, VAULT_FORMAT, Vault,
                     _ensure_gitignore, detect, parse_frontmatter,
-                    identity_text, is_within_root, missing_gitignore_rules,
+                    identity_text, is_within_root, left_out_links, missing_gitignore_rules,
                     vault_markdown_files)
 
 __all__ = ["CODES", "VAULT_FORMAT", "Migration", "MigrationRefused", "MIGRATIONS",
@@ -75,6 +75,7 @@ CODES: dict[str, frozenset[str]] = {
     "D008": frozenset({"warning"}),
     "D009": frozenset({"warning"}),
     "D010": frozenset({"error", "warning"}),
+    "D011": frozenset({"warning"}),
 }
 
 #: Git verdicts (CLI_CONTRACT.md, `sync --check`) that need no attention:
@@ -360,6 +361,14 @@ def diagnose(vault: Vault, *,
         report.findings.append(_finding(
             "D003", "warning",
             f"index drifted from the notes ({what}) — rebuild: claudron index"))
+
+    links = left_out_links(vault)
+    if links:
+        report.findings.append(_finding(
+            "D011", "warning",
+            f"{len(links)} linked file(s) or folder(s) left out of search and briefs, the first: "
+            f"{_printable(links[0])} — a read follows no link below the vault root; "
+            "put the notes themselves there", _printable(links[0])))
 
     report.git = _git_health(vault)
     if report.git is not None:

@@ -25,7 +25,7 @@ def test_documentation_is_strict_clean():
 def test_archived_docs_carry_a_terminal_status():
     """`archive/` holds finished plans (the documentation standard), so a live
     status there is a plan nobody closed."""
-    archived = list(iter_markdown_files(DOCS / "archive"))
+    archived = list(iter_markdown_files(DOCS / "archive", DOCS))
     # A moved or emptied archive/ must fail, not pass with nothing checked.
     assert archived, "documentation/archive/ is missing or empty"
     live = []

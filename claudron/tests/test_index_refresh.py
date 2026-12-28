@@ -3,7 +3,6 @@
 import json
 import os
 import subprocess
-from pathlib import Path
 
 from claudron import knowledge
 from claudron.cli import main
@@ -77,15 +76,15 @@ def test_read_error_drops_stale_row_and_retries(vault_dir, monkeypatch):
     note = vault.shared / "knowledge/auth-patterns.md"
     knowledge.build_index(vault)
     note.write_text("---\ntitle: Changed\n---\n")
-    read = Path.read_text
+    read = knowledge.read_vault_text
 
-    def fail(path, *args, **kwargs):
+    def fail(path, root):
         if path == note:
             raise PermissionError("transient")
-        return read(path, *args, **kwargs)
+        return read(path, root)
 
     with monkeypatch.context() as patch:
-        patch.setattr(Path, "read_text", fail)
+        patch.setattr(knowledge, "read_vault_text", fail)
         assert len(knowledge.ensure_index(vault)["entries"]) == 1
     assert knowledge.lookup("Changed", vault, tier_b=False)
     note.write_bytes(b"bad encoding \xff")

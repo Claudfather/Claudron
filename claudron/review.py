@@ -8,15 +8,7 @@ from pathlib import Path
 import yaml
 
 from .schema import _SchemaLoader, has_conflict_markers, split_fence
-from .vault import Vault, iter_markdown_files, note_tiers
-
-
-def _has_symlink(path: Path, root: Path) -> bool:
-    for part in path.relative_to(root).parts:
-        root = root / part
-        if root.is_symlink():
-            return True
-    return False
+from .vault import Vault, is_vault_file, iter_markdown_files, note_tiers
 
 
 def _has_successor(value: object) -> bool:
@@ -85,13 +77,13 @@ def review_worklist(vault: Vault, *, as_of: date | None = None) -> list[dict]:
     conventions_path = vault.shared / "CONVENTIONS.md"
     candidates = {conventions_path: "shared"}
     for base, tier in note_tiers(vault):
-        if tier != "personal" and not _has_symlink(base, vault.root):
-            for path in iter_markdown_files(base):
+        if tier != "personal":
+            for path in iter_markdown_files(base, vault.root):
                 candidates.setdefault(path, tier)
 
     items = []
     for path, tier in sorted(candidates.items(), key=lambda item: item[0].as_posix()):
-        if _has_symlink(path, vault.root) or not path.is_file():
+        if not is_vault_file(path, vault.root):
             continue
         title, reasons = _assess(path, effective_day, conventions=path == conventions_path)
         if reasons:
