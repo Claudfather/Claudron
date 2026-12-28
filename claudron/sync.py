@@ -396,6 +396,9 @@ def _interrupted_state(root: Path, git_dir: Path | None, t: float) -> str | None
             ("rebase-merge", "a rebase is stopped part-way"),
             ("rebase-apply", "a rebase or `git am` is stopped part-way"),
             ("MERGE_HEAD", "a merge is in progress"),
+            ("CHERRY_PICK_HEAD", "a cherry-pick is in progress"),
+            ("REVERT_HEAD", "a revert is in progress"),
+            ("sequencer", "a cherry-pick or revert sequence is in progress"),
         ):
             if (git_dir / marker).exists():
                 return what
@@ -2149,9 +2152,10 @@ def check(vault: Vault, *, timeout: float | None = None,
     r = CheckResult(last_sync_ok_at=last_ok)
     try:
         r.interrupted = _interrupted_state(root, git_dir, t)
-        if r.interrupted and "claudron-index-pending" in r.interrupted:
+        if r.interrupted and any(reason in r.interrupted for reason in
+                                 ("claudron-index-pending", "cherry-pick", "revert")):
             r.detail = r.interrupted
-            return r  # Publication is unresolved. No healthy verdict is possible.
+            return r  # No healthy verdict while an operator must resolve the interruption.
         r.default_branch = _default_branch(root, t)
 
         head = run_git(root, "symbolic-ref", "--quiet", "--short", "HEAD", timeout=t)

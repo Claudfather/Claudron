@@ -2248,6 +2248,53 @@ class TestTheLiveTreeOnlyFastForwards:
         assert _git(b, "write-tree").stdout == staged[0]
         assert _git(b, "rev-parse", "MERGE_HEAD").stdout == _git(b, "rev-parse", "operator").stdout
 
+    @pytest.mark.parametrize("operation,marker", [
+        ("cherry-pick", "CHERRY_PICK_HEAD"), ("revert", "REVERT_HEAD"),
+    ])
+    def test_staged_resolution_during_fetch_stays_on_its_parent(
+            self, synced_pair, monkeypatch, operation, marker):
+        a, b = synced_pair
+        note = b / "_shared/knowledge/shared-note.md"
+        if operation == "cherry-pick":
+            _git(b, "switch", "-c", "operator")
+        note.write_text("first change\n")
+        _git(b, "commit", "-am", "target")
+        target = _git(b, "rev-parse", "HEAD").stdout.strip()
+        if operation == "cherry-pick":
+            _git(b, "switch", "main")
+        note.write_text("competing change\n")
+        _git(b, "commit", "-am", "current")
+        _git(b, "push", "origin", "main")
+        _git(a, "pull", "--ff-only")
+        (a / "other.md").write_text("independent\n")
+        _git(a, "add", "other.md")
+        _git(a, "commit", "-m", "ahead")
+        _git(a, "push", "origin", "main")
+        before = _git(b, "rev-parse", "HEAD").stdout
+        real = sync_mod.run_git
+        staged = []
+
+        def resolve(root, *args, **kwargs):
+            result = real(root, *args, **kwargs)
+            if args[0] == "fetch":
+                with pytest.raises(subprocess.CalledProcessError):
+                    _git(b, operation, target)
+                assert _git(b, "rev-parse", marker).stdout.strip() == target
+                note.write_text("operator resolution\n")
+                _git(b, "add", str(note))
+                staged.append(_git(b, "write-tree").stdout)
+            return result
+
+        monkeypatch.setattr(sync_mod, "run_git", resolve)
+        result = pull_ff_only(detect(b))
+        assert staged and _git(b, "rev-parse", "HEAD").stdout == before
+        assert not result.ok and operation in result.detail
+        assert not sync(detect(b), pull=False, push=False).ok
+        assert check(detect(b)).state == "unknown"
+        assert _git(b, "write-tree").stdout == staged[0]
+        assert _git(b, "rev-parse", marker).stdout.strip() == target
+        assert note.read_text() == "operator resolution\n"
+
     def test_competing_switch_after_checkout_cannot_stage_other_files(self, synced_pair, monkeypatch):
         a, b = synced_pair
         _git(b, "switch", "-c", "other")
