@@ -11,7 +11,7 @@ import pytest
 
 from claudron import snapshot
 from claudron.session import recall, render_brief
-from claudron.vault import detect, identity_text
+from claudron.vault import VAULT_FORMAT, detect, identity_text
 
 
 AS_OF = date(2026, 11, 30)
@@ -219,8 +219,8 @@ def test_invalid_revision_and_root_are_distinct(repo, monkeypatch):
     assert exc.value.exit_code == 3
 
 
-@pytest.mark.parametrize("identity", ["", "claudron: 5\nname: fixture\nhub: _shared\n",
-                                      "claudron: 4\nname: fixture\nhub: shared\n"])
+@pytest.mark.parametrize("identity", ["", identity_text("fixture", "_shared", fmt=VAULT_FORMAT + 1),
+                                      identity_text("fixture", "shared")])
 def test_invalid_committed_vault_ignores_valid_live_identity(repo, identity):
     put(repo, ".claudron-vault", identity)
     commit(repo)

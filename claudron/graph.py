@@ -19,7 +19,7 @@ import json
 from collections import Counter
 
 from .knowledge import build_edges
-from .schema import RELATIONS
+from .schema import RELATIONS, maturity_rung
 from .vault import Vault
 
 
@@ -80,7 +80,7 @@ def build_graph(vault: Vault) -> dict:
             "id": p,
             "label": e.get("title") or p,
             "tier": (str(e.get("tier") or "").split(":", 1)[0]) or "shared",
-            "maturity": e.get("maturity") or "unrated",
+            "maturity": maturity_rung(e.get("maturity")) or "unrated",
             "deg": in_deg[p] + out_deg[p],
             "ghost": False,
         })

@@ -700,10 +700,12 @@ vendor source; support for unobserved events is not promised by this snippet.
     group that holds a claudron entry, so a finding whose group also holds
     other commands says that re-installing drops them.
 
-  - **Migrations shipped:** `m001` creates `.claudron-vault` (format 1);
-    `m002` appends the missing F9 `.gitignore` rules (format 2). After the chain
-    completes, `--fix` records the engine's format in the identity file, in the
-    same commit.
+  - **Migrations shipped** (in format order) include `m001` for the vault
+    identity, `m002` for F9 ignore rules, `m003` for legacy harvested drafts
+    and `m004` for credential ignore rules. In vaults already at format 3 or 4,
+    `m005` repairs missed harvests under the same [source rules](../../SCHEMA.md#reads-maturity--origin).
+    After the chain completes, `--fix` records the engine's format in the
+    identity file in the same commit.
 
   - **`data`**: `vault_format` (int — `claudron:` in the identity file, 0 when
     there is none) / `engine_format` (int — the vault is current when they are
@@ -1066,7 +1068,7 @@ newline. Line endings are LF and text is encoded in UTF-8, with original
 non-UTF-8 filename bytes preserved on filesystems that support them.
 
 The command is offline and leaves the specified repository unchanged. It
-requires a committed vault-format 1–4 identity and hub, available Git objects,
+requires a committed vault-format 1–5 identity and hub, available Git objects,
 and UTF-8 content in the selected files. For a portable render the snapshot
 rejects case or Unicode-normalization path collisions, noncanonical spellings
 of reserved roots and knowledge tier directories, YAML aliases, YAML

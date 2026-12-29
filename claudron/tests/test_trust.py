@@ -18,10 +18,12 @@ from pathlib import Path
 import pytest
 
 from claudron.cli import main
+from claudron.graph import build_graph
 from claudron.knowledge import build_index, lookup
+from claudron.promote import promote
 from claudron.schema import trust_class
 from claudron.session import UNVERIFIED_LIMIT, recall, render_brief
-from claudron.vault import IDENTITY_FILE, Vault, detect, identity_text
+from claudron.vault import IDENTITY_FILE, VAULT_FORMAT, Vault, detect, identity_text, status
 
 from .conftest import _identify
 
@@ -247,6 +249,99 @@ def test_m003_keeps_a_url_drafts_provenance(vault, capsys):
     web.write_text(web.read_text().replace("tags: []", "tags: [origin:session-harvest]"))
     _migrate(vault)
     assert "source_type: url" in web.read_text()
+
+
+@pytest.mark.parametrize("fmt, migration", [(2, "m003"), (3, "m005"), (4, "m005")])
+def test_harvest_repair_preserves_provenance_and_runs_once(tmp_path, capsys, fmt, migration):
+    root = _plain_vault(tmp_path)
+    (root / IDENTITY_FILE).write_text(identity_text(root.name, "_shared", fmt=fmt))
+    notes = root / "_shared/knowledge"
+    for stem, maturity, source in [
+        ("absent", "Draft", None),
+        ("blank", "draft", '"   "'),
+        ("inline", '" dR aFt "', '" IN line "'),
+        ("web", "draft", "URL"),
+        ("spaced", "draft", '" u R l "'),
+        ("session", "draft", '" Session "'),
+        ("file", "draft", "file"),
+        ("unknown", "draft", "other"),
+        ("malformed", "draft", "[url]"),
+        ("reviewed", "Verified", None),
+        ("unrated", "[draft]", None),
+    ]:
+        _note(root, stem, f"Harvest {stem}", maturity=maturity, source_type=source,
+              tags=("origin:session-harvest",))
+    vault = detect(root)
+    before = {path: path.read_text() for path in notes.glob("*.md")}
+    build_index(vault)
+    _migrate(vault)
+    data = json.loads(capsys.readouterr().out)["data"]
+    assert [m for m in data["applied"] if m in ("m003", "m005")] == [migration]
+    assert data["vault_format"] == VAULT_FORMAT
+    for path, text in before.items():
+        if path.stem in ("absent", "blank", "inline"):
+            assert "source_type: session\n" in path.read_text()
+            assert next(line for line in text.splitlines() if line.startswith("maturity:")) in path.read_text()
+        else:
+            assert path.read_text() == text
+    hidden = {"Harvest absent", "Harvest blank", "Harvest inline", "Harvest web", "Harvest spaced", "Harvest session"}
+    assert hidden.isdisjoint(_titles(lookup("harvest", vault, limit=20)))
+    assert {r.doc.title for r in lookup("harvest", vault, limit=20, include_external=True)
+            if r.doc.trust == "external"} == hidden
+    _migrate(vault)
+    again = json.loads(capsys.readouterr().out)["data"]
+    assert again["applied"] == again["repairs"] == [] and again["commit"] is None
+
+
+def test_harvest_repair_refuses_an_unsafe_line_edit_before_writing(vault, capsys):
+    _note(vault.root, "multiline", "Harvest block", maturity="Draft", source_type=">-\n  Inline",
+          tags=("origin:session-harvest",))
+    before = {path: path.read_bytes() for path in vault.root.rglob("*.md")}
+    _migrate(vault)
+    result = json.loads(capsys.readouterr().out)
+    assert any(e["code"] == "D005" and "multiline.md" in e["message"] for e in result["errors"])
+    assert result["data"]["vault_format"] == 2
+    assert all(path.read_bytes() == text for path, text in before.items())
+
+
+def test_promotion_and_reports_use_the_same_rung_as_review(tmp_path):
+    root = _plain_vault(tmp_path)
+    _note(root, "checked", "Harvest checked", maturity='" Ve Rified "', source_type="URL")
+    _note(root, "draft", "Harvest draft", maturity='" Dr aft "', source_type="SESSION")
+    _note(root, "unknown", "Harvest unknown", maturity="contested", source_type="url")
+    _note(root, "bad", "Harvest bad", maturity="[verified]", source_type="session")
+    vault = detect(root)
+    note = root / "_shared/knowledge/checked.md"
+    before = note.read_bytes()
+    result = promote(vault, note, to_maturity="verified", actor="other")
+    assert (result.action, result.from_maturity) == ("unchanged", "verified")
+    assert note.read_bytes() == before
+    assert status(vault)["lifecycle"] == {
+        "maturity": {"draft": 1, "verified": 1, "canonical": 0, "unrated": 2}, "promoted_pct": 50,
+    }
+    assert {n["label"]: n["maturity"] for n in build_graph(vault)["nodes"]} == {
+        "Harvest checked": "verified", "Harvest draft": "draft",
+        "Harvest unknown": "unrated", "Harvest bad": "unrated",
+    }
+    assert [n["title"] for n in recall(vault, query="harvest")["notes"]] == ["Harvest checked"]
+    assert promote(vault, note, to_maturity="draft", actor="tester").action == "demoted"
+    assert lookup("harvest", vault) == []
+    assert promote(vault, note, to_maturity="canonical", actor="tester").action == "promoted"
+    assert _titles(lookup("harvest", vault)) == ["Harvest checked"]
+    assert "source_type: URL" in note.read_text()
+
+
+@pytest.mark.parametrize("maturity", ["[verified", ">-\n  Draft"])
+def test_promotion_refuses_an_unreadable_or_unsafe_maturity_edit(tmp_path, maturity):
+    root = _plain_vault(tmp_path)
+    _note(root, "pending", "Pending", maturity=maturity, source_type="url")
+    vault = detect(root)
+    note = root / "_shared/knowledge/pending.md"
+    before = note.read_bytes()
+    result = promote(vault, note, to_maturity="verified", actor="tester")
+    assert result.action == "rejected" and result.errors
+    assert note.read_bytes() == before
+    assert status(vault)["lifecycle"]["maturity"]["verified"] == 0
 
 
 @pytest.mark.parametrize("maturity,source_type,expected", [

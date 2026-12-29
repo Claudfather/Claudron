@@ -75,7 +75,7 @@ The tree is normative. Beyond what its comments state:
   dotfile at the vault root:
 
   ```yaml
-  claudron: 4      # the vault format — an int; `claudron doctor` migrates it forward
+  claudron: 5      # the vault format — an int; `claudron doctor` migrates it forward
   name: <vault>    # the vault's name (its directory name when created)
   hub: _shared     # the hub directory: `_shared`, or legacy `shared`
   ```

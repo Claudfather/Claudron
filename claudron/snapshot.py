@@ -26,6 +26,7 @@ from .vault import (
     SHARED_MARKERS,
     SYSTEM_MARKER,
     UNINDEXED_DIR,
+    VAULT_FORMAT,
     _SKIP_NAMES,
     detect,
     note_tiers,
@@ -446,7 +447,7 @@ def _validate_identity(target: Path, hub: str) -> None:
     if not isinstance(identity, dict):
         raise SnapshotError("invalid committed vault identity")
     fmt = identity.get("claudron")
-    if type(fmt) is not int or not 1 <= fmt <= 4:
+    if type(fmt) is not int or not 1 <= fmt <= VAULT_FORMAT:
         raise SnapshotError("unsupported committed vault format")
     name = identity.get("name")
     if not isinstance(name, str) or not name.strip() or identity.get("hub") != hub:

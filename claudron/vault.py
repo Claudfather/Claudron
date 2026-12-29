@@ -24,6 +24,7 @@ from .schema import (
     PROJECTS_CLAUDE_TEMPLATE,
     STALENESS_DONE,
     has_conflict_markers,
+    maturity_rung,
     parse_note,
     set_frontmatter_field,
     split_fence,
@@ -72,7 +73,7 @@ IDENTITY_FILE = ".claudron-vault"
 # The vault format this engine writes. A vault whose `claudron:` is lower has
 # migrations pending (`claudron doctor`); a vault with no identity file is
 # format 0. Bumped only by the PR that registers the migration reaching it.
-VAULT_FORMAT = 4
+VAULT_FORMAT = 5
 
 
 def identity_text(name: str, hub: str, fmt: int = VAULT_FORMAT) -> str:
@@ -754,8 +755,7 @@ def status(vault: Vault, *, stale_days: int = 90) -> dict:
     # verified/canonical — the "is anyone curating?" signal the epic calls for.
     maturity: dict[str, int] = {"draft": 0, "verified": 0, "canonical": 0, "unrated": 0}
     for e in ensure_index(vault).get("entries", []):
-        m = e.get("maturity", "")  # missing/empty/invalid all bucket to "unrated"
-        maturity[m if m in maturity else "unrated"] += 1
+        maturity[maturity_rung(e.get("maturity")) or "unrated"] += 1
     rated = maturity["draft"] + maturity["verified"] + maturity["canonical"]
     promoted = maturity["verified"] + maturity["canonical"]
     lifecycle = {

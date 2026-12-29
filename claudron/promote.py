@@ -27,6 +27,7 @@ from .schema import (
     MATURITY_VALUES,
     Finding,
     ladder_index,
+    maturity_rung,
     parse_note,
     set_frontmatter_field,
     validate_note,
@@ -97,8 +98,8 @@ def promote(
     # in-place note-mutator lands (rule of three).
     with vault_write_lock(vault):
         original = note_path.read_text()
-        fm_before, _body, _err = parse_note(original)
-        current = str(fm_before.get("maturity", ""))
+        fm_before, _body, original_error = parse_note(original)
+        current = maturity_rung((fm_before or {}).get("maturity"))
 
         if current == to_maturity:  # no-op: skip the index load entirely
             return PromoteResult(
@@ -106,22 +107,27 @@ def promote(
                 from_maturity=current, to_maturity=to_maturity,
             )
 
-        index = ensure_index(vault)  # fresh BEFORE the write (append_addendum note)
         text = set_frontmatter_field(original, "maturity", to_maturity)
         text = set_frontmatter_field(text, "promoted_by", actor)
         text = set_frontmatter_field(text, "promoted_at", today)
 
         fm, note_body, err = parse_note(text)
         findings = validate_note(
-            fm, note_body, strict=False, path=rel, raw=text, parse_error=err
+            fm, note_body, strict=False, path=rel, raw=text, parse_error=original_error or err
         )
         errors = [f for f in findings if f.severity == "error"]
+        # A multiline field can still parse after a line edit but say something
+        # else. Never stamp or index a promotion the note would not record.
+        if not errors and maturity_rung(fm.get("maturity")) != to_maturity:
+            errors.append(Finding("E004", "error", rel, "maturity", None,
+                                  "cannot safely set maturity in this frontmatter"))
         if errors:
             return PromoteResult(
                 action="rejected", path=rel,
                 from_maturity=current, to_maturity=to_maturity, errors=errors,
             )
 
+        index = ensure_index(vault)  # fresh BEFORE the write (append_addendum note)
         atomic_write_text(note_path, text)
 
         # Refresh the entry's maturity so ranking + the status metric see it
