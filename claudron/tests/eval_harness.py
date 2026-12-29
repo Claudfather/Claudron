@@ -14,6 +14,7 @@ whitespace word count. Empty means no reviewed notes. Whole-brief costs include
 conventions and unverified notices, using UTF-8 bytes and the engine token proxy.
 The scripted poster task scores two fields without an LLM. Its known correction
 failure (#176) is reported as XFAIL while the original summary persists.
+Add ``--runxfail -k corrected`` to expose that assertion directly.
 """
 
 from __future__ import annotations
@@ -26,7 +27,7 @@ from pathlib import Path
 from ..knowledge import lookup
 from ..schema import count_tokens, is_reviewed, parse_note
 from ..session import RECALL_ABSTENTION_FLOOR, recall, render_brief_with_sources
-from ..vault import Vault, read_vault_text
+from ..vault import Vault, is_vault_file, read_vault_text
 
 SEED_PATH = Path(__file__).parent / "eval" / "queries.json"
 
@@ -113,8 +114,13 @@ def run_eval(vault: Vault, seed: dict | None = None) -> EvalResult:
             misses.append({"query": q["query"], "kind": kind,
                            "expects": q["expects"], "got": got})
         # Read the fixture independently so a retrieval miss stays in the denominator.
-        fm, _, _ = parse_note(read_vault_text(vault.root / q["expects"], vault.root))
-        target = q["expects"] if fm and is_reviewed(fm.get("maturity")) else None
+        # A comparison vault can lack the target. Count the lookup miss without inferring review.
+        target = None
+        path = vault.root / q["expects"]
+        if is_vault_file(path, vault.root):
+            fm, _, _ = parse_note(read_vault_text(path, vault.root))
+            if fm and is_reviewed(fm.get("maturity")):
+                target = q["expects"]
         text, paths = rendered(q["query"])
         words = len(q["query"].split())
         band = "1-6 words" if words <= 6 else "7-10 words" if words <= 10 else "11+ words"

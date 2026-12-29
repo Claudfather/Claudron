@@ -95,6 +95,14 @@ def test_runner_scores_a_known_hit_and_miss(reference_vault):
     assert result.briefs["positive"].targets == 2
 
 
+def test_absent_comparison_target_is_a_miss(empty_vault):
+    seed = {"queries": [{"query": "poster", "expects": "_shared/knowledge/poster.md"}]}
+    result = run_eval(detect(empty_vault), seed)
+    assert result.hits == 0 and len(result.misses) == 1
+    assert result.briefs["positive"].targets == 0  # review status unknown
+    assert result.briefs["positive"].empty == 1
+
+
 def test_held_out_paraphrases(reference_vault):
     """Measure a disjoint sample without tuning the original floors to it."""
     held = load_seed()["held_out"]
