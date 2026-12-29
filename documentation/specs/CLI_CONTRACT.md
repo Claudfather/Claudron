@@ -963,7 +963,14 @@ vendor source; support for unobserved events is not promised by this snippet.
     note it was. Nor is one added when a `related` link the caller gave already
     leads to that note.
     A person note is linked only from another person note.
-  - **Provenance rides in frontmatter, not in the body.** `--source-url URL`
+  - **A dated addendum keeps the note's original source.** `capture --update PATH`
+    takes `--body`. Combining it with `--source-url`, `--source-type` or `--stdin`
+    exits 2 before editing the note. When the individual arguments parse,
+    `--json` reports the incompatible combination with `ok: false`, an error
+    with code `request`, `data.action: "rejected"`, `data.written: false` and
+    guidance in `data.reason`. Capture a separate note for a new source or use
+    `amend --stdin` to attach evidence to a fact.
+  - **New notes carry provenance in frontmatter.** `--source-url URL`
     and `--source-type {url,file,inline,session}` (equally, the `source_url` /
     `source_type` keys of the `--stdin` JSON) write the SCHEMA.md optional
     fields of the same names. Both are omitted from the note when unset.

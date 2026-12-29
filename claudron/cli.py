@@ -823,7 +823,19 @@ def cmd_new(args) -> int:
 def cmd_capture(args) -> int:
     vault = _resolve_vault(args)
 
-    if args.update:
+    if args.update is not None:
+        # Sources describe a whole note. An addendum has no source field, and
+        # this path takes its body from --body, so stdin would be discarded too.
+        if args.source_url is not None or args.source_type is not None or args.stdin:
+            message = ("capture --update takes --body and cannot use --source-url, --source-type or --stdin. "
+                       "Capture a separate note for a new source or use amend --stdin for a fact with evidence.")
+            print(message, file=sys.stderr)
+            _log_unwritten(vault, args.run_id, "addendum", "rejected", message)
+            if args.json:
+                refusal = Finding("request", "error", args.update, None, None, message)
+                _emit_json("capture", {"action": "rejected", "path": args.update,
+                                       "reason": message, "written": False}, [refusal])
+            return 2
         note_path = vault.root / args.update
         if not is_within_root(note_path, vault.root) or not note_path.is_file():
             print(f"no such note in vault: {args.update}", file=sys.stderr)
@@ -1648,7 +1660,8 @@ def main(argv=None) -> int:
     )
     p_capture.add_argument(
         "--update", metavar="PATH",
-        help="Append a dated addendum to an existing note (vault-relative path) instead of creating",
+        help="Append a dated addendum to an existing note (vault-relative path) with --body. "
+             "Source flags and --stdin are for new notes only.",
     )
     p_capture.add_argument(
         "--force", action="store_true",
