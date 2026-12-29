@@ -109,6 +109,16 @@ def test_snapshot_uses_committed_objects_and_ignores_live_state_and_git_override
     assert not (repo / "alien-index").exists()
 
 
+def test_addendum_changes_the_snapshot_brief(repo):
+    put(repo, PROJECT_NOTE, note("Venue", "Room A."))
+    before = commit(repo)
+    put(repo, PROJECT_NOTE, note("Venue", "Room A.\n\n## Addendum — 2026-11-30\n\nRoom B."))
+    commit(repo)
+    result = receipt(repo, compare_to=before)
+    assert result["comparison"]["changed"] is True
+    assert result["snapshot"]["renderer_version"] == 3
+
+
 def test_nested_scaffold_symlink_and_review_roles(repo):
     put(repo, "system/.claudron-system", "")
     put(repo, "system/fleet/fleet.yaml", "name: fleet\n")

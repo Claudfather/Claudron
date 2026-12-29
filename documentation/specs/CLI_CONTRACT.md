@@ -819,6 +819,10 @@ vendor source; support for unobserved events is not promised by this snippet.
     Project membership and relevance selection both apply lookup's default
     expiry and status exclusions before routing or accounting for notes.
     Ratified decisions remain eligible, subject to explicit expiry.
+    A reviewed note marked `status: stale` remains discoverable. Its brief
+    line labels it stale and replaces the summary with a review warning.
+    JSON keeps the status and summary for inspection. Consumers rendering
+    guidance should also withhold stale summaries.
     The JSON `unverified` entries retain the same body-derived `summary`
     field as other results. Apply the brief's omission rule when rendering
     them for an agent.
@@ -970,9 +974,11 @@ vendor source; support for unobserved events is not promised by this snippet.
     `source_type` accepts only SCHEMA.md's vocabulary **on both spellings** —
     the flag and the `--stdin` key alike; anything else is a usage error
     (exit 2). **A consumer must not fold provenance into a body
-    line** — the first substantive body line is what the recall brief shows as
-    a note's summary, so a `Source:` line there both spends the summary and
-    couples the consumer to how that summary is picked. A summary is at most
+    line** — a `Source:` line can displace the note's summary.
+    Recall uses the first nonblank, non-heading line outside fenced code
+    in the last `## Addendum — YYYY-MM-DD` section with such a line.
+    File order decides even when dates repeat. Without a qualifying addendum
+    it uses the first substantive body line as before. A summary is at most
     140 characters: a longer line is cut after its last whole word that fits
     and ends in `…`, and one word longer than that is cut inside it, marked
     the same.
@@ -1055,7 +1061,7 @@ snapshot content. Live recall can include hidden Markdown inside note tiers.
 brief, even when an underlying note changed.
 
 Each receipt contains `schema_version` (currently 1) and `renderer_version`
-(currently 2), `engine_version`, full Git `commit`, `project`, `as_of`, `limit`,
+(currently 3), `engine_version`, full Git `commit`, `project`, `as_of`, `limit`,
 `query_sha256` (null without an explicit query), `brief_bytes`,
 `brief_sha256`, and ordered `sources`. Each source is `{path, blob, role}`
 with a vault-relative path, full blob ID, and one of `conventions`,

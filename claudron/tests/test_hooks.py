@@ -55,6 +55,42 @@ def fake_home(tmp_path: Path, monkeypatch):
 
 
 class TestSessionStartHook:
+    def test_reviewed_correction_reaches_fresh_and_resumed_sessions(self, empty_vault, monkeypatch, capsys):
+        monkeypatch.setattr(hooks_mod.tempfile, "gettempdir", lambda: str(empty_vault.parent))
+        monkeypatch.setenv("CLAUDRON_RECALL_PROJECT", "gallery")
+        (empty_vault / "projects/gallery").mkdir(parents=True)
+        args = ["--vault", str(empty_vault), "--agent-cli", "codex"]
+
+        def start(event, sid="returning"):
+            payload = json.dumps({"source": event, "session_id": sid})
+            monkeypatch.setattr(sys, "stdin", io.StringIO(payload))
+            assert main([*args, "hook", "session-start"]) == 0
+            return capsys.readouterr().out
+
+        assert main([*args, "capture", "--project", "gallery", "--type", "knowledge",
+                     "--title", "Deliveries", "--body", "East entrance.", "--owner", "fixture",
+                     "--no-commit", "--json"]) == 0
+        path = Path(json.loads(capsys.readouterr().out)["data"]["path"])
+        rel = str(path.relative_to(empty_vault))
+        assert "East entrance" not in start("startup")
+        assert main([*args, "promote", rel, "--to", "verified", "--by", "reviewer"]) == 0
+        capsys.readouterr()
+        assert "East entrance" in start("resume")
+        assert start("resume") == ""
+
+        assert main([*args, "capture", "--update", rel, "--asserted-by", "user",
+                     "--body", "Correction: west entrance.", "--no-commit"]) == 0
+        capsys.readouterr()
+        changed = start("resume")
+        assert "west entrance" in changed and "East entrance" not in changed
+        assert start("resume") == ""
+        assert start("startup", "fresh") == changed
+
+        path.write_text(path.read_text().replace("status: current", "status: stale"))
+        warning = start("resume")
+        assert "stale" in warning and rel in warning and "entrance" not in warning
+        assert start("resume") == ""
+
     @pytest.mark.parametrize("agent_cli", ["claude", "codex"])
     @pytest.mark.parametrize("source", ["resume", "fork"])
     def test_restored_context_delivers_only_first_or_changed_brief(
