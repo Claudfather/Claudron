@@ -55,7 +55,8 @@ def fake_home(tmp_path: Path, monkeypatch):
 
 
 class TestSessionStartHook:
-    def test_reviewed_correction_reaches_fresh_and_resumed_sessions(self, empty_vault, monkeypatch, capsys):
+    @pytest.mark.parametrize("prefix", ["", "## Updated delivery instructions\n\n"])
+    def test_reviewed_correction_reaches_fresh_and_resumed_sessions(self, empty_vault, monkeypatch, capsys, prefix):
         monkeypatch.setattr(hooks_mod.tempfile, "gettempdir", lambda: str(empty_vault.parent))
         monkeypatch.setenv("CLAUDRON_RECALL_PROJECT", "gallery")
         (empty_vault / "projects/gallery").mkdir(parents=True)
@@ -79,7 +80,7 @@ class TestSessionStartHook:
         assert start("resume") == ""
 
         assert main([*args, "capture", "--update", rel, "--asserted-by", "user",
-                     "--body", "Correction: west entrance.", "--no-commit"]) == 0
+                     "--body", prefix + "Correction: west entrance.", "--no-commit"]) == 0
         capsys.readouterr()
         changed = start("resume")
         assert "west entrance" in changed and "East entrance" not in changed

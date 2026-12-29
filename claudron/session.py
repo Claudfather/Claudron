@@ -83,13 +83,19 @@ def _summary_line(body: str) -> str:
 
         end = len(lines)
         for start, name in reversed(section_headings(lines)):
-            if re.fullmatch(r"Addendum — [0-9]{4}-[0-9]{2}-[0-9]{2}", name):
-                section = lines[start + 1:end]
-                fenced = fenced_lines(section)
-                for n, line in enumerate(section):
-                    line = line.strip()
-                    if n not in fenced and line and not line.startswith("#"):
-                        return line
+            # An update can start with its own Markdown headings. History is
+            # reserved for superseded facts and must never supply an update.
+            if name == "History":
+                end = start
+                continue
+            if not re.fullmatch(r"Addendum — [0-9]{4}-[0-9]{2}-[0-9]{2}", name):
+                continue
+            section = lines[start + 1:end]
+            fenced = fenced_lines(section)
+            for n, line in enumerate(section):
+                line = line.strip()
+                if n not in fenced and line and not line.startswith("#"):
+                    return line
             end = start
     return next((line.strip() for line in lines if line.strip() and not line.lstrip().startswith("#")), "")
 

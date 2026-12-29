@@ -976,8 +976,9 @@ vendor source; support for unobserved events is not promised by this snippet.
     (exit 2). **A consumer must not fold provenance into a body
     line** — a `Source:` line can displace the note's summary.
     Recall uses the first nonblank, non-heading line outside fenced code
-    in the last `## Addendum — YYYY-MM-DD` section with such a line.
-    File order decides even when dates repeat. Without a qualifying addendum
+    in the last `## Addendum — YYYY-MM-DD` with such a line. The update
+    may have its own headings. The next dated addendum or `## History`
+    ends it. File order decides even when dates repeat. Without a qualifying addendum
     it uses the first substantive body line as before. A summary is at most
     140 characters: a longer line is cut after its last whole word that fits
     and ends in `…`, and one word longer than that is cut inside it, marked
