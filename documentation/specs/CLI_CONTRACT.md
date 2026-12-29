@@ -788,7 +788,9 @@ vendor source; support for unobserved events is not promised by this snippet.
   person-typed `_personal/person/me.md` as ready-to-render markdown, within its
   120-token budget by whole lines, quoted line by line (so nothing in it can
   open or swallow a section wherever it is rendered), with a notice when the
-  budget cut it; or `null` (absent, not reviewed, conflicted, or `BOT_NAME` set).
+  budget cut it. `me` is `null` when the note is absent, unreviewed, conflicted,
+  archived or expired, or when `BOT_NAME` is set. A current note remains
+  eligible through its `expires` date.
   The brief renders it under `## About me`. Person notes are never in
   `notes` or `unverified`, wherever one sits. Gate on
   `"memory-homes" in status --json → data.capabilities`.
