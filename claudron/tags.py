@@ -27,7 +27,7 @@ from pathlib import Path
 
 import yaml
 
-from .schema import _as_str_list
+from .schema import _LOAD_ERRORS, _as_str_list
 from .vault import Vault, is_vault_file, read_vault_text
 
 REGISTRY = "TAGS.yaml"
@@ -90,7 +90,7 @@ def load(vault: Vault) -> Registry | None:
     reg = Registry(path)
     try:
         data = yaml.safe_load(read_vault_text(path, vault.root)) or {}
-    except (OSError, yaml.YAMLError) as exc:
+    except (OSError, *_LOAD_ERRORS) as exc:
         reg.problems.append(f"unreadable: {str(exc).splitlines()[0][:160]}")
         return reg
     if not isinstance(data, dict):

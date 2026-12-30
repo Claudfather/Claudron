@@ -51,7 +51,7 @@ from .hooks import (SNIPPET_EVENTS, default_settings_path, parse_hook_command, r
                     settings_snippet)
 from .knowledge import index_divergence
 from .locking import vault_write_lock
-from .schema import Finding, validate_path
+from .schema import _LOAD_ERRORS, Finding, validate_path
 from .structure import StructureError, check_structure, fix_structure, is_fixable
 from .vault import (CREDENTIAL_IGNORE_RULES, F9_IGNORE_RULES, IDENTITY_FILE, VAULT_FORMAT, Vault,
                     _ensure_gitignore, detect, parse_frontmatter,
@@ -220,7 +220,7 @@ def _read_identity(vault: Vault) -> dict | None:
         return None
     try:
         data = yaml.safe_load(path.read_text())
-    except (OSError, yaml.YAMLError):
+    except (OSError, *_LOAD_ERRORS):
         return {}
     return data if isinstance(data, dict) else {}
 

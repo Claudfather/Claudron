@@ -47,7 +47,7 @@ from pathlib import Path, PurePosixPath
 import yaml
 
 from .locking import VaultLockTimeout, limit_lock_wait, vault_write_lock
-from .schema import is_reviewed, parse_note
+from .schema import _LOAD_ERRORS, is_reviewed, parse_note
 from .vault import Vault, is_secret_name, may_commit, scan_quarantine, split_commit_refusals
 
 
@@ -899,7 +899,7 @@ def _opted_in_dirs(vault: Vault, t: float) -> tuple[list[str], str]:
         return [], ""            # not committed (or no commit yet): nothing is opted in
     try:
         data = yaml.safe_load(out.stdout)
-    except yaml.YAMLError:
+    except _LOAD_ERRORS:
         return [], f"{rel} is not YAML"
     if data is None:
         return [], ""

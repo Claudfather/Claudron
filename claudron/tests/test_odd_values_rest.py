@@ -8,7 +8,11 @@ from pathlib import Path
 import pytest
 
 from claudron.cli import main
-from claudron.vault import parse_frontmatter
+from claudron.sync import sync
+from claudron.tests.test_sync import _opt_in, synced_pair  # noqa: F401 — two clones of one made-up remote
+from claudron.vault import IDENTITY_FILE, detect, identity_text, parse_frontmatter
+
+NO_SUCH_DAY = "since: 2026-13-45\n"
 
 
 def _note(title: str = "Odd Choice", status: str = "ratified", more: str = "") -> str:
@@ -69,3 +73,25 @@ def test_a_note_that_cannot_be_read_is_named_and_the_others_are_checked(vault_di
         assert _run(vault_dir, capsys, "doctor")[0] == 1
     finally:
         shut.chmod(0o644)
+
+
+def test_no_such_day_in_the_tags_file_no_longer_ends_a_capture(vault_dir: Path, capsys):
+    (vault_dir / "_shared" / "TAGS.yaml").write_text("tags:\n  - name: odd\n    " + NO_SUCH_DAY)
+    code, said = _run(vault_dir, capsys, "capture", "--type", "knowledge", "--title", "Another Thing",
+                      "--body", "Made up words.", "--tags", "newtag", "--no-commit")
+    assert code == 0, said
+
+
+def test_no_such_day_in_the_identity_file_reads_as_an_unreadable_one(vault_dir: Path, capsys):
+    (vault_dir / IDENTITY_FILE).write_text(identity_text("made-up", "_shared") + NO_SUCH_DAY)
+    code, said = _run(vault_dir, capsys, "doctor")
+    assert code == 1 and "D007" in said
+
+
+def test_no_such_day_in_the_sync_file_reads_as_a_broken_one(synced_pair):  # noqa: F811
+    clone, _ = synced_pair
+    _opt_in(clone, "paths: [crew]\n" + NO_SUCH_DAY)
+    (clone / "crew").mkdir(exist_ok=True)
+    (clone / "crew" / "note.md").write_text(_note())
+    result = sync(detect(clone), pull=False, push=True)
+    assert "nothing opted in: _shared/SYNC.yaml is not YAML" in result.detail
