@@ -55,7 +55,9 @@ _LOAD_ERRORS = (yaml.YAMLError, ValueError, LookupError, AttributeError, Overflo
 def _as_written(construct):
     def constructor(loader, node):
         try:
-            return construct(loader, node)
+            value = construct(loader, node)
+            str(value)  # a long number in base 16, 8 or 2 can be built but not printed
+            return value
         except (ValueError, OverflowError):
             # Only a value YAML itself took for this kind: a hand-written tag stays an error.
             if loader.resolve(yaml.ScalarNode, node.value, (True, False)) != node.tag:

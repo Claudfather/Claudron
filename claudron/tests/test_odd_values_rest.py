@@ -105,3 +105,15 @@ def test_a_status_that_is_no_word_ends_no_command_and_validate_names_the_note(va
         assert _run(vault_dir, capsys, *words)[0] in (0, 1), words
     code, said = _run(vault_dir, capsys, "validate", "--strict")
     assert code == 1 and "odd.md" in said and "is not valid for type" in said
+
+
+@pytest.mark.parametrize("more", ["expires: {}", "tags: [{}]"])
+def test_a_number_too_long_to_print_stays_the_words_written(vault_dir: Path, capsys, more: str):
+    huge = "0x" + "f" * 6000  # a number in base 16 can be built at this length, but not printed
+    text = _note().replace("tags: [odd]\n", "") if more.startswith("tags") else _note()
+    text = text.replace("created:", more.format(huge) + "\ncreated:")
+    value = parse_frontmatter(text)[0][more.split(":")[0]]
+    assert value in (huge, [huge])
+    (vault_dir / "_shared" / "decisions" / "odd.md").write_text(text)
+    for words in (["status"], ["subjects"], ["validate"], ["doctor"]):
+        assert _run(vault_dir, capsys, *words)[0] in (0, 1), words
