@@ -845,7 +845,8 @@ vendor source; support for unobserved events is not promised by this snippet.
     qualify when one sentence of its reviewed, current shared summary
     matches at least three terms in phrase order and the title
     corroborates the match. At most one other term can match by a verb
-    stem shared by both fields. Competing reviewed matches can veto this
+    stem shared by both fields, including an action noun linked to its
+    subject ("delays in late seating"). Competing reviewed matches can veto this
     fallback even outside the output limit, including matches on the
     same plural forms. The JSON `score`
     remains the original lookup score, which can therefore be below 50.

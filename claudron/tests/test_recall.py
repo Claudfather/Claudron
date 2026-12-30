@@ -140,14 +140,41 @@ def test_competing_plural_in_a_second_answer_vetoes_the_fallback(empty_vault):
     assert not recall(vault, query=query, limit=2)["notes"]
 
 
-def test_question_supports_a_past_tense_only_with_a_shared_stem(empty_vault):
+@pytest.mark.parametrize("title,body,query", [
+    ("Winter heather logistics", "During winter, keep greenhouse walkways clear of heather pots.",
+     "Could greenhouse walkways be heated during winter?"),
+    ("Restoration and stains", "During restoration, clean stains from floors while maple tables are wrapped.",
+     "Could maple tables be stained during restoration?"),
+    ("Storms and delays", "Festival delays during storms require late seating.",
+     "Could late seating be delayed during storms?"),
+    ("Storms and delays", "Delays in deliveries require late seating during storms.",
+     "Could late seating be delayed during storms?"),
+])
+def test_question_rejects_unrelated_prefix_or_misplaced_action(empty_vault, title, body, query):
     path = empty_vault / "_shared/knowledge/event.md"
-    path.write_text("---\ntitle: Storms and delays\nmaturity: verified\n---\n"
-                    "Festival delays during storms require late seating.\n")
+    path.write_text(f"---\ntitle: {title}\nmaturity: verified\n---\n{body}\n")
+    assert not recall(detect(empty_vault), query=query)["notes"]
+
+
+@pytest.mark.parametrize("body", [
+    "Late seating delays during storms require a refund.",
+    "Delays in late seating during storms require a refund.",
+])
+def test_question_supports_a_past_tense_only_with_a_shared_stem(empty_vault, body):
+    path = empty_vault / "_shared/knowledge/event.md"
+    path.write_text(f"---\ntitle: Storms and delays\nmaturity: verified\n---\n{body}\n")
     vault = detect(empty_vault)
     query = "Could late seating be delayed during storms?"
     assert [n["title"] for n in recall(vault, query=query)["notes"]] == ["Storms and delays"]
     assert not recall(vault, query=query.replace("delayed", "denied"))["notes"]
+
+
+def test_question_supports_a_linked_action_noun(empty_vault):
+    path = empty_vault / "_shared/knowledge/heater.md"
+    path.write_text("---\ntitle: Enclosure repairs\nmaturity: verified\n---\n"
+                    "The enclosure of garden heaters during repairs requires ventilation.\n")
+    query = "Are garden heaters enclosed during repairs?"
+    assert recall(detect(empty_vault), query=query)["notes"]
 
 
 def test_question_ignores_tags_alone_but_preserves_exact_names(empty_vault):

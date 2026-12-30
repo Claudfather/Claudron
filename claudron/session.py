@@ -135,19 +135,34 @@ def _sentence_supports(query: str, terms: set[str], title: set[str], sentence: s
     tokens = _words(sentence)
     visible = set(tokens)
     matched = _visible_terms(terms, visible)
-    if len(matched) < 3 or len(terms - matched) > 1:
+    missing = terms - matched
+    if len(matched) < 3 or len(missing) > 1:
         return False
-    # Even a title match needs visible support. Allow one verb stem
-    # repeated in both fields (e.g. delayed / delays).
-    for term in terms - matched:
-        if not (term.endswith("ed") and len(term) >= 6 and any(w.startswith(term[:-2]) for w in title & visible)):
+    forms = {t: set(_question_forms(t)) for t in terms}
+    # Allow one shared action word (delayed / delays, enclosed /
+    # enclosure). A prefix alone could also match heated / heather.
+    action = next(iter(missing), None)
+    if action:
+        if not action.endswith("ed") or len(action) < 6:
+            return False
+        stem = action[:-2]
+        forms[action] = title & visible & {stem, stem + "s", stem + "ure", stem + "ures"}
+        if not forms[action]:
             return False
     # A trailing modifier ("in cold weather") can precede the verb in
     # the answer. Don't let that flexibility swap subject and object.
     for phrase in re.split(r"\b(?:in|during)\b", query.lower(), maxsplit=1):
+        ordered = [t for t in _words(phrase) if t in terms]
+        # A leading action noun can name its subject explicitly, e.g.
+        # "delays in late seating". Require the link right at the subject.
+        start = int(tokens[0] in {"a", "an", "the"})
+        if (action and action in ordered and len(tokens) > start + 2 and tokens[start] in forms[action]
+                and tokens[start + 1] in {"of", "in"} and tokens[start + 2] in forms[ordered[0]]):
+            ordered.remove(action)
+            ordered.insert(0, action)
         remaining = iter(tokens)
-        for term in _words(phrase):
-            if term in matched and not any(w in _question_forms(term) for w in remaining):
+        for term in ordered:
+            if not any(w in forms[term] for w in remaining):
                 return False
     return True
 
