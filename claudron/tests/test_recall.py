@@ -321,6 +321,18 @@ def test_literal_and_conditional_instructions_at_the_floor(empty_vault, instruct
     ("Was the ticket checked before the pass?", "After printing the ticket, staff checked it before they checked the pass."),
     ("Was the receipt checked before the ticket?",
      "Staff checked the ticket before printing the receipt. Both had been checked earlier, in reverse order."),
+    ("Were the samples tested after the control?",
+     "After gathering the samples, staff tested the control first, then tested each sample."),
+    ("Was the winner photographed after the finalists?",
+     "After introducing the winner, we photographed the finalists and then her."),
+    ("Were the samples tested after the control?",
+     "After gathering the samples, the control was tested ahead of each sample."),
+    ("Were the samples tested before the control?",
+     "Staff tested each sample then tested the control before storing the samples."),
+    ("Were the samples tested after the control?",
+     "After collecting the samples, each sample was tested once the control was tested."),
+    ("Was the winner photographed after the finalists?",
+     "After introducing the winner, we photographed her as soon as we photographed the finalists."),
 ])
 def test_question_can_refer_to_the_later_action(empty_vault, query, summary):
     path = empty_vault / "_shared/knowledge/actions.md"

@@ -318,13 +318,17 @@ def _swapped_sequence(details: list[str], order: str, main: list[str]) -> bool:
     if order == "while" or len(details) < 3 or details[1] != order or not details[0].endswith("ed"):
         return False
     verb, _, *others = details
-    # Bind the requested action to the other object, in either voice.
-    for left, link, right in zip(main, main[1:], main[2:]):
-        if link in {"the", "each", "every"} and right in others and _matches_past_action(verb, {left}):
-            return True
-        if link in {"was", "were", "is", "are"} and left in others and _matches_past_action(verb, {right}):
-            return True
-    return False
+    # A repeated action can affirm both objects. Require one complete
+    # ending such as "tested the control" or "control was tested".
+    positions = [i for i, word in enumerate(main) if _matches_past_action(verb, {word})]
+    if len(positions) != 1:
+        return False
+    i = positions[0]
+    if i == len(main) - 1:
+        return i >= 2 and main[i - 1] in {"was", "were", "is", "are"} and main[i - 2] in others
+    if main[i + 1] not in {"the", "each", "every"} or i + 2 == len(main):
+        return False
+    return f" {' '.join(main[i + 2:])} " in f" {' '.join(others)} "
 
 
 def _isolated_subject(query: str, terms: set[str], summary: str, visible: set[str]) -> bool:
@@ -353,13 +357,16 @@ def _isolated_subject(query: str, terms: set[str], summary: str, visible: set[st
         requested = details[:1] if sequence else details
         if any(action & _action_stems(w) for w in requested):
             continue
-        main = _words(summary[:clause.start()] + summary[clause.end():])
-        rest = set(main)
+        main = summary[:clause.start()] + summary[clause.end():]
+        tokens = _words(main)
+        rest = set(tokens)
         # A pronoun can still refer to that object in the main action.
         if rest & {"it", "them"} or _visible_terms(set(subject), rest):
             continue
         if sequence:
-            return _swapped_sequence(details, clause["order"].lower(), main)
+            if _CLAUSE_BREAK.search(main.strip(" ,")) or rest & {"before", "after", "then"}:
+                return False
+            return _swapped_sequence(details, clause["order"].lower(), tokens)
         # Require two details from the main action, or a matching predicate
         # with corroboration.
         outside = _visible_terms(terms, rest)
