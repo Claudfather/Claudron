@@ -902,8 +902,8 @@ vendor source; support for unobserved events is not promised by this snippet.
   is `""` for a replacement that is not on the page and `null` where no note
   tells which one it was; `other_status` is the status the page shows, as YAML
   reads it, cut at 40 characters, else `null`. `left_out` is `{archived,
-  external, conflict, unreadable, undated, over_cap}`. Gate on `"page" in
-  status --json → data.capabilities`.
+  external, conflict, unreadable, undated, over_cap}`. Gate on
+  `"page" in status --json → data.capabilities`.
 - `subjects [--type T] [--project P] [--since WHEN]` — the **derived subject registry** (#200 §4): every live
   note (not archived or superseded) that facts can be filed under, by title.
   There is no stored registry; a subject exists because its note does. `--json`
