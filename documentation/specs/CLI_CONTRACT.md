@@ -870,13 +870,15 @@ vendor source; support for unobserved events is not promised by this snippet.
     Other questions can be withheld for an unsupported compound or a
     closing phrase with no supporting words in the title or summary.
     For questions beginning with “did”, “is”, “are”, “was” or “were”,
-    optionally preceded by “why”, recall also checks the first content
-    word after that opening. If the summary mentions it only in a
-    separate action such as “before locking the gate”, that mention
-    alone cannot make the gate the subject of the main action. Explicit
-    questions about event order can span both actions. A request about
-    “each” or “every” occurrence needs a corresponding frequency cue
-    in the summary for this exception.
+    optionally preceded by “why”, recall also checks the opening subject
+    phrase. If it appears only as the object of a separate action such
+    as “before locking the east gate”, recall can withhold a match when
+    other requested details point to the main action. A shared agent,
+    time or place alone is insufficient. The check keeps a possible
+    reference to that object through “it” or “them”. Questions about
+    event order can span both actions. A request about “each” or “every”
+    occurrence needs a corresponding frequency cue in the summary
+    for this exception.
     Tags and hidden body text alone cannot supply those details.
     Exact names and stale warnings keep their usual handling.
     If every reviewed score is below 50, the leading result alone can

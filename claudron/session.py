@@ -221,7 +221,7 @@ def _question_match(query: str, terms: set[str], results: list[KnowledgeResult])
 
 _HOW_TO = re.compile(r"^how\s+(?:to|\w+\s+(?:i|we|you))\b", re.I)
 _EVENT_QUESTION = re.compile(r"^(?:why\s+)?(?:did|is|are|was|were)\s+", re.I)
-_TIME_CLAUSE = re.compile(r"\b(?:before|after|while)\s+(\w+)ing\s+[^,;:.!?]+", re.I)
+_TIME_CLAUSE = re.compile(r"\b(?:before|after|while)\s+\w+ing\s+([^,;:.!?]+)", re.I)
 _FACT_REQUEST = re.compile(
     r"^(?:who|whose|which|where|when|what\s+(?:is|are|was|were)|"
     r"how\s+(?:do|does|did|(?P<measure>much|many|long|often|far)))\b", re.I)
@@ -293,6 +293,14 @@ def _instruction_supported(request: str, present: set[str], summary: str) -> boo
     return False
 
 
+def _action_stems(word: str) -> set[str]:
+    """Match regular verbs in a question and its evidence (logged/logs, closed/close)."""
+    if len(word) < 5 or not word.endswith("ed"):
+        return {word, word.removesuffix("s")}
+    stem = word[:-2]
+    return {word, stem, stem + "e", re.sub(r"(.)\1$", r"\1", stem)}
+
+
 def _isolated_subject(query: str, terms: set[str], summary: str, visible: set[str]) -> bool:
     """Don't assign the main action to an object of a different action."""
     event = _EVENT_QUESTION.match(query)
@@ -303,19 +311,28 @@ def _isolated_subject(query: str, terms: set[str], summary: str, visible: set[st
     frequency = {"each", "every"}
     if terms & {"before", "after", "while"} and (not terms & frequency or visible & frequency):
         return False
-    subject = next((w for w in _words(query[event.end():]) if w in terms), None)
+    # An agent, place or time ("by the clerk", "on Monday morning") can
+    # corroborate an action but cannot establish one on its own.
+    request = re.split(r"\b(?:by|at|in|on)\b", query[event.end():], maxsplit=1, flags=re.I)[0]
+    words = [w for w in _words(request) if w in terms]
     for clause in _TIME_CLAUSE.finditer(summary):
-        if _visible_terms(terms, set(_words(clause[0]))) != {subject}:
+        subject = _terms(clause[1])
+        if not subject or words[:len(subject)] != subject:
             continue
-        rest = summary[:clause.start()] + summary[clause.end():]
-        outside = _visible_terms(terms, set(_words(rest)))
-        if not outside or subject in outside:
+        rest = set(_words(summary[:clause.start()] + summary[clause.end():]))
+        # A pronoun can still refer to that object in the main action.
+        if rest & {"it", "them"} or _visible_terms(set(subject), rest):
             continue
-        # Keep questions about the second action itself (copying / copied).
-        stem = clause[1].lower()
-        past = re.sub(r"y$", "i", stem) + "ed"
-        if terms.isdisjoint({stem, stem + "s", stem + "e", stem + "es", stem + "ed", past}):
+        # Require two details from the main action, or a matching predicate
+        # with corroboration. An unfamiliar irregular verb needn't match.
+        details = words[len(subject):]
+        outside = _visible_terms(terms, rest)
+        if len(outside.intersection(details)) >= 2:
             return True
+        if details and outside - {details[0]}:
+            verb = _action_stems(details[0])
+            if any(verb & _action_stems(w) for w in rest):
+                return True
     return False
 
 

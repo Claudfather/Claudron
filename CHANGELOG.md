@@ -17,7 +17,7 @@
 
 ### Fixed
 
-- Recall checks which action a question asks about. For example, a note saying staff closed the museum after inspecting the roof no longer answers why the roof was closed.
+- For explicit questions with at least three content words, recall can withhold a note that attributes an action to a different subject. For example, “We closed the museum after inspecting the roof” no longer answers “Why was the roof closed during the museum inspection?”
 - Recall can now withhold a strong topic match when the question asks about an unsupported detail. For example, a note about who issues access cards no longer answers a question about who prints them. Exact titles, aliases and lookup scores are unchanged.
 - Explicit recall questions check whether the reviewed title and current summary support the answer. One clear shared answer can qualify below the usual score floor. `lookup` scores, exact names and automatic project recall are unchanged.
 - Exact title and alias searches for authored notes survive weak matches on reviewed notes. Reviewed matches at or above the recall floor still come first. Unreviewed notes stay in the brief’s Unverified list.

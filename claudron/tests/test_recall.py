@@ -241,6 +241,10 @@ def test_question_ignores_tags_alone_but_preserves_exact_names(empty_vault):
      "Is the delivery logged before weighing the parcel?", "Is the parcel logged after each delivery?"),
     ("Gallery hours", "We closed the museum after inspecting the roof.",
      "Why was the museum closed?", "Why was the roof closed during the museum inspection?"),
+    ("Gallery hours", "We closed the museum after inspecting the east roof.",
+     "Why was the museum closed?", "Why was the east roof closed during the museum inspection?"),
+    ("Receipts", "After printing the receipt, the cashier signed the journal.",
+     "Was the journal signed by the cashier?", "Was the receipt signed by the cashier?"),
     ("Replace backup batteries", "Backup batteries cost ten credits.",
      "How much do backup batteries cost?", "How do I replace backup batteries?"),
 ])
@@ -289,12 +293,36 @@ def test_literal_and_conditional_instructions_at_the_floor(empty_vault, instruct
     ("Was the letter copied by the clerk?", "The clerk signs the ledger after copying the letter."),
     ("Is the gate locked by the guide?", "The guide counts visitors before locking the gate."),
     ("Did the crew dry the curtain?", "The crew must dry the curtain before lowering the curtain."),
+    ("Were the horses fed by staff?", "Staff checked the stalls before feeding the horses."),
+    ("Was the clock wound by drivers?", "Drivers log each trip before winding the clock."),
+    ("Was the shuttle driven by the guide?", "The guide checked the mirrors before driving the shuttle."),
+    ("Was the receipt signed by the cashier?", "After printing the receipt, the cashier signed it."),
+    ("Were the receipts signed by the cashier?", "After printing the receipts, the cashier signed them."),
+    ("Was the parcel sent on Monday by the clerk?", "On Monday the clerk checked the address before sending the parcel."),
+    ("Was the bridge raised at noon?", "At noon the operator sounded the horn before raising the bridge."),
+    ("Was the parcel sent on Monday morning?", "On Monday morning the clerk checked the address before sending the parcel."),
+    ("Were the horses fed in the north barn?", "In the north barn the keeper checked the gate before feeding the horses."),
 ])
 def test_question_can_refer_to_the_later_action(empty_vault, query, summary):
     path = empty_vault / "_shared/knowledge/actions.md"
     path.write_text(f"---\ntitle: Actions\nmaturity: verified\ntags: {json.dumps([query])}\n---\n{summary}\n")
     notes = recall(detect(empty_vault), query=query)["notes"]
     assert [note["summary"] for note in notes] == [summary]
+
+
+@pytest.mark.parametrize("limit", [1, 5])
+def test_question_keeps_the_sender_when_the_recipient_also_matches(empty_vault, limit):
+    from claudron.session import render_brief_with_sources
+
+    for name, title, body in [
+        ("a", "Record sent by the clerk", "The clerk checked the address before sending the record."),
+        ("b", "Record sent to the clerk", "The manager sent the record to the clerk."),
+    ]:
+        (empty_vault / f"_shared/knowledge/{name}.md").write_text(
+            f"---\ntitle: {title}\nmaturity: verified\n---\n{body}\n")
+    result = recall(detect(empty_vault), query="Was the record sent by the clerk?", limit=limit)
+    _, sources = render_brief_with_sources(result)
+    assert sources[0] == ("_shared/knowledge/a.md", "reviewed")
 
 
 def test_question_cannot_borrow_another_project(empty_vault):
