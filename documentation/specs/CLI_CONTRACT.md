@@ -842,11 +842,12 @@ vendor source; support for unobserved events is not promised by this snippet.
     current summary together, including at least one in the summary.
     At or above the score floor, direct requests for facts and instructions
     also need support for the requested details in the current summary
-    or a subject phrase shared with the title. The wording of the request
-    itself (for example, "where do I find") need not appear in the answer.
+    or a pair of adjacent content words shared with the title. The wording
+    of the request (for example, "where do I find") need not appear in
+    the answer.
     How-to questions require the action in the summary. Recall checks
-    word order within a clause. It also recognizes literal
-    coordinated instructions, a tool named before the action, and a
+    word order within a clause. It also recognizes a literal instruction,
+    an explicit leading condition, a tool named before the action, and a
     trailing purpose such as "to reset it".
     Other questions can be withheld for an unsupported compound or a
     closing phrase with no supporting words in the title or summary.

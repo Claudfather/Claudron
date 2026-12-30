@@ -257,11 +257,24 @@ def test_strong_question_needs_the_requested_detail(empty_vault, title, summary,
     ("How do I reset the ticket printer?", "Use the ticket printer to reset the terminal."),
     ("How do I reset the ticket printer?", "Check the ticket printer and hold the router button to reset it."),
     ("How do I create and publish a draft post?", "Create an account and publish a draft post."),
+    ("How do I reset the ticket printer if the blue light blinks?", "If the ticket printer blinks, reset the blue light."),
 ])
 def test_question_does_not_borrow_an_instruction_from_a_different_object(empty_vault, query, summary):
     path = empty_vault / "_shared/knowledge/topic.md"
     path.write_text(f"---\ntitle: Devices\nmaturity: verified\ntags: {json.dumps([query])}\n---\n{summary}\n")
     assert not recall(detect(empty_vault), query=query)["notes"]
+
+
+@pytest.mark.parametrize("instruction,summary", [
+    ("Re-open the side gate", "Re-open the side gate from the outside latch."),
+    ("Go through the side door after midnight", "Go through the side door after midnight."),
+    ("Reset the ticket printer if the blue light blinks", "If the blue light blinks, reset the ticket printer."),
+])
+def test_literal_and_conditional_instructions_at_the_floor(empty_vault, instruction, summary):
+    path = empty_vault / "_shared/knowledge/instruction.md"
+    path.write_text(f"---\ntitle: {instruction}\nmaturity: verified\n---\n{summary}\n")
+    notes = recall(detect(empty_vault), query=f"How do I {instruction.lower()}?")["notes"]
+    assert [(n["summary"], n["score"]) for n in notes] == [(summary, 50)]
 
 
 def test_question_cannot_borrow_another_project(empty_vault):

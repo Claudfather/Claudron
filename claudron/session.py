@@ -258,18 +258,27 @@ def _instruction_supported(request: str, present: set[str], summary: str) -> boo
     if len(present) < 2:
         return False
     forms = {t: set(_question_forms(t)) for t in present}
-    request = " ".join(request.lower().rstrip("?").split())
+    tokens = _words(request)
+    request = " ".join(tokens)
     verb, _, obj = request.partition(" ")
-    # A title can identify the subject, but cannot supply the instruction.
-    if not obj or verb not in present:
-        return False
-    noun = re.escape(obj.split()[-1])
+    noun = re.escape(tokens[-1])
     purpose = rf"\bto {re.escape(verb)} (?:it|them|the {noun})[.!?]?$"
     action, _, tool = request.partition(" using ")
+    parts = _CONDITION.split(request)
     for sentence in _SENTENCE_BREAK.split(summary):
-        # A literal instruction can coordinate verbs ("create and publish").
-        if " and " in request and re.search(r"\b" + re.escape(request) + r"\b", sentence, re.I):
+        # Keep short words and coordinated verbs in a literal instruction,
+        # even when they are not independent search terms.
+        normalized = " ".join(_words(sentence))
+        if f" {request} " in f" {normalized} ":
             return True
+        # A title can identify the subject, but cannot supply the instruction.
+        if verb not in present:
+            continue
+        if len(parts) == 2 and _CONDITION.match(sentence):
+            condition, comma, instruction = sentence.partition(",")
+            if (comma and _clause_supports(parts[1], forms, None, condition)
+                    and any(_clause_supports(parts[0], forms, None, c) for c in _CLAUSE_BREAK.split(instruction))):
+                return True
         for clause in _CLAUSE_BREAK.split(sentence):
             if _clause_supports(request, forms, None, clause):
                 return True
