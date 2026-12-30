@@ -90,8 +90,32 @@ PRESERVED_NOTE = (
 #: `- [Title](target)` -- the link is what an entry is KEYED on. The outage's
 #: six conflicts were all resolved by keying on link target and taking the
 #: union, so that is the key here too.
-_ENTRY_RE = re.compile(
-    r"^\s*[-*]\s*\[(?P<title>[^\]]*)\]\((?P<target>[^)]+)\)(?P<rest>.*)$")
+_ENTRY_START = re.compile(r"^\s*[-*]\s*\[")
+
+
+def _entry_parts(raw: str) -> tuple[str, str, str] | None:
+    """Read the outer link, including titles such as `Guide [v2]` (#181)."""
+    start = _ENTRY_START.match(raw)
+    if not start:
+        return None
+    depth = 1
+    for pos in range(start.end(), len(raw)):
+        if raw[pos] == "[":
+            depth += 1
+        elif raw[pos] == "]":
+            depth -= 1
+            if depth == 0:
+                break
+    else:
+        # Retain the old reader's handling of a literal unmatched '['.
+        pos = raw.find("]", start.end())
+    if pos < 0 or not raw.startswith("](", pos):
+        return None
+    target, close, rest = raw[pos + 2:].partition(")")
+    if not close or not target:
+        return None
+    return raw[start.end():pos], target.strip(), rest.strip()
+
 
 #: The trailing `(status: …, owner: …, tags: …)` clause `_fmt_entry` renders.
 #: Anchored to the END *and* to a known leading label, so a description that
@@ -286,16 +310,16 @@ def classify_existing(existing_text: str, directory: Path,
     preserve: list[str] = []
     drop: list[str] = []
     for raw in existing_text.splitlines():
-        m = _ENTRY_RE.match(raw)
-        if not m:
+        parts = _entry_parts(raw)
+        if not parts:
             continue
-        target = m.group("target").strip()
+        title, target, _ = parts
         if target in known_targets:
             continue                      # derived afresh; nothing to preserve
         if (directory / target).exists():
             preserve.append(raw.rstrip())
         else:
-            drop.append(f"[{m.group('title')}]({target})")
+            drop.append(f"[{title}]({target})")
     return preserve, drop
 
 
@@ -342,15 +366,15 @@ def existing_descriptions(existing_text: str) -> dict[str, str]:
     file, so the next run reads it here again and carries it again."""
     out: dict[str, str] = {}
     for raw in existing_text.splitlines():
-        m = _ENTRY_RE.match(raw)
-        if not m:
+        parts = _entry_parts(raw)
+        if not parts:
             continue
-        rest = (m.group("rest") or "").strip()
+        _, target, rest = parts
         if not rest.startswith("—"):
             continue
         desc = _strip_meta_tail(rest[1:])
         if desc:
-            out[m.group("target").strip()] = desc
+            out[target] = desc
     return out
 
 
@@ -406,6 +430,18 @@ def render_navigation(vault: "Vault", directory: Path, index: dict,
         lines.extend(preserved)
     return DirectoryRender("\n".join(lines).rstrip() + "\n",
                            preserved, dropped, carried)
+
+
+def is_derived_navigation(vault: "Vault", directory: Path, entries: list[dict],
+                          text: str) -> bool:
+    """Can the listed entries reproduce this entire file without any carried text?"""
+    if not text.startswith(HEADER + "\n"):
+        return False
+    # Match the renderer's own lines. Parsing Markdown links back out would
+    # lose valid titles containing ']' and filenames containing ')'.
+    lines = {line.lstrip(" ") for line in text.splitlines()}
+    subset = [e for e in entries if _fmt_entry(e, e["description"].strip()) in lines]
+    return text == render_navigation(vault, directory, {"entries": subset}).text
 
 
 def _part_of_children(entries: list[dict]) -> dict[int, list[dict]]:

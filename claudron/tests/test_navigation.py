@@ -309,12 +309,59 @@ class TestADescriptionIsNotSilentlyDeleted:
             "deletion this class exists to prevent")
         assert r.carried, "the carry was not reported"
 
-    def test_the_notes_own_description_wins_over_the_files(self, tmp_path):
+    @pytest.mark.parametrize("label", ["Guide", "Guide [v2]"])
+    def test_bracketed_title_carries_operator_prose_twice(self, tmp_path, capsys, label):
+        import json
+        from claudron.cli import main
+        from .test_sync import _git
+
+        _git(tmp_path, "init", "-q")
+        assert main(["init", str(tmp_path), "--adopt"]) == 0
+        directory = tmp_path / "_shared/knowledge"
+        guide = _note(directory, "guide")
+        guide.write_text(guide.read_text().replace("title: Guide", 'title: "Guide [v2]"'))
+        original = guide.read_bytes()
+        nav = directory / "INDEX.md"
+        prose = "Keep this operator note"
+        nav.write_text(f"- [{label}](guide.md) — {prose}\n")
+
+        _git(tmp_path, "add", "_shared/knowledge/guide.md", "_shared/knowledge/INDEX.md")
+        _git(tmp_path, "commit", "-m", "legacy navigation")
+
+        def generate():
+            capsys.readouterr()
+            assert main(["--vault", str(tmp_path), "index", "--navigation", "--json"]) == 0
+            return json.loads(capsys.readouterr().out)["data"]
+
+        for run in (1, 2):
+            data = generate()
+            assert data["navigation_carried"] == {"_shared/knowledge": ["guide.md"]}
+            assert f"- [Guide [v2]](guide.md) — {prose}" in nav.read_text()
+            assert nav.read_text().count(prose) == 1
+            assert guide.read_bytes() == original
+            if run == 1:
+                first = nav.read_bytes()
+                assert _git(tmp_path, "diff", "--cached", "--name-only").stdout == "_shared/knowledge/INDEX.md\n"
+                _git(tmp_path, "commit", "-m", "first navigation")
+            else:
+                assert nav.read_bytes() == first
+                assert data["navigation_written"] == []
+                assert data["navigation_unchanged"] == [str(nav)]
+                assert not _git(tmp_path, "diff", "--cached", "--name-only").stdout
+
+    def test_nested_label_preserves_the_outer_target(self, tmp_path):
+        (tmp_path / "README.md").write_text("handbook")
+        line = "- [Guide [v2 [draft]]](README.md) — see [other](other.md)"
+        assert classify_existing(line, tmp_path, set()) == ([line], [])
+        assert existing_descriptions(line) == {"README.md": "see [other](other.md)"}
+
+    @pytest.mark.parametrize("label", ["T", "Guide [v2]"])
+    def test_the_notes_own_description_wins_over_the_files(self, tmp_path, label):
         """The note is the source of truth WHEN IT HAS ONE -- that disagreement
         is the conflict class #155 removes, so carrying must not resurrect it."""
         d = tmp_path / "_shared" / "knowledge"
         _note(d, "n1", description="the frontmatter's own words")
-        self._existing(d, "n1.md", "stale text from the old file")
+        self._existing(d, "n1.md", "stale text from the old file", title=label)
         r = write_navigation(_vault(tmp_path))
         text = (d / "INDEX.md").read_text()
         assert "the frontmatter's own words" in text
