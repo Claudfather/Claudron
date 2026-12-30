@@ -202,6 +202,43 @@ def test_question_ignores_tags_alone_but_preserves_exact_names(empty_vault):
     assert recall(vault, query="backdrop change angle")["notes"]
 
 
+@pytest.mark.parametrize("title,summary,supported,unrelated", [
+    ("Stage access cards", "Nora issues stage access cards at reception.",
+     "Who issues stage access cards?", "Who prints stage access cards?"),
+    ("Coastal tours and first aid", "Tours start at noon.",
+     "When do coastal tours start?", "When did tours first start?"),
+    ("Winter boots", "Clean the boots with a soft cloth.",
+     "How do I clean winter boots?", "How do I order winter boots?"),
+    ("Solar panels", "The solar panels charge the backup batteries.",
+     "How do I charge the backup batteries?", "How do I charge solar panels?"),
+    ("Tent rental", "Tent rental costs ten credits.",
+     "How much does tent rental cost?", "How much does tent rental insurance cost?"),
+    ("Lobby doors", "The lobby doors open every morning.",
+     "How often do lobby doors open?", "How often do lobby doors need repairs?"),
+    ("Seasonal trails", "Trail closures protect the nesting grounds.",
+     "Why are there seasonal trail closures?", "Why do trail closures affect the harbor?"),
+    ("Morning trains", "Morning trains stop at the market.",
+     "Can morning trains stop at the market?", "Can morning freight delivery trains stop at the market?"),
+    ("Ferry delays", "Ferry delays can result from strong winds.",
+     "Could the ferry be late because of strong winds?", "Could the ferry be late because of road construction?"),
+    ("Spare lanterns", "Stored in the hall closet.",
+     "Where are spare lanterns stored?", "Where are spare lanterns sold?"),
+])
+def test_strong_question_needs_the_requested_detail(empty_vault, title, summary, supported, unrelated):
+    from claudron.knowledge import RECALL_ABSTENTION_FLOOR, lookup
+    from claudron.session import render_brief_with_sources
+
+    # Broad metadata makes both questions strong lookup hits.
+    path = "_shared/knowledge/topic.md"
+    (empty_vault / path).write_text(
+        f"---\ntitle: {title}\nmaturity: verified\ntags: {json.dumps([supported, unrelated])}\n---\n{summary}\n")
+    vault = detect(empty_vault)
+    assert all(lookup(q, vault)[0].score >= RECALL_ABSTENTION_FLOOR for q in (supported, unrelated))
+    text, sources = render_brief_with_sources(recall(vault, query=supported))
+    assert summary in text and sources == [(path, "reviewed")]
+    assert not recall(vault, query=unrelated)["notes"]
+
+
 def test_question_cannot_borrow_another_project(empty_vault):
     query = "What do travel posters need in cold weather?"
     _travel_vault(empty_vault)

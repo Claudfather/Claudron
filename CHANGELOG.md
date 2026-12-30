@@ -4,7 +4,7 @@
 
 ### Upgrading
 
-- Snapshot receipts now use renderer version 8 with the same receipt schema. Compare digests from the same renderer or regenerate baselines for addenda, stale notes, exact names and explicit questions.
+- Snapshot receipts now use renderer version 9 with the same receipt schema. Compare digests from the same renderer or regenerate baselines for addenda, stale notes, exact names and explicit questions.
 - Consumers that need reviewed guidance should use `recall`'s `notes` or check `maturity` on `lookup` results. An authored draft or unrated note named exactly can now precede a reviewed hit below the recall floor.
 - Notes reached through a symbolic link inside the vault leave search and briefs (#289): a linked note, and every note in a linked hub, tier, project, team or other folder. A linked `CONVENTIONS.md`, `me.md` or `TAGS.yaml` counts as absent. To look before you update, run `find -H VAULT -type l -not -path '*/runtime/*' -not -path '*/.git/*'` with the path of your vault. To keep such a note, put the file itself in the vault. Afterwards `doctor` counts the links that keep something out and names the first (`D011`). A vault chosen through a link works as before.
 - `capture --update` now exits 2 if given `--source-url`, `--source-type` or `--stdin` (#55). Earlier versions could append the body while silently discarding those inputs. Addenda keep the note’s original source. Capture a separate note for a new source or use `amend --stdin` for a fact with its own evidence.
@@ -16,6 +16,7 @@
 
 ### Fixed
 
+- Recall can now withhold a strong topic match when the question asks about an unsupported detail. For example, a note about who issues access cards no longer answers a question about who prints them. Exact titles, aliases and lookup scores are unchanged.
 - Explicit recall questions check whether the reviewed title and current summary support the answer. One clear shared answer can qualify below the usual score floor. `lookup` scores, exact names and automatic project recall are unchanged.
 - Exact title and alias searches for authored notes survive weak matches on reviewed notes. Reviewed matches at or above the recall floor still come first. Unreviewed notes stay in the brief’s Unverified list.
 - Recall summarizes the last dated capture addendum with text, including same-day corrections (#176). It skips Markdown dividers before the correction. A changed brief reaches resumed sessions once. Reviewed notes marked stale show a warning in place of their guidance.
