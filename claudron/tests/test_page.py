@@ -50,17 +50,17 @@ def test_current_stands_first_then_the_replaced_with_what_replaced_it(vault: Pat
         "\n"
         "### Keep one queue per worker\n"
         "2026-11-20\n"
-        "> Decision: Each worker reads its own queue.\n"
+        "> **Decision:** Each worker reads its own queue.\n"
         ">\n"
-        "> Why: A shared queue made the slowest worker set the pace.\n"
+        "> **Why:** A shared queue made the slowest worker set the pace.\n"
         "\n"
         "## Replaced\n"
         "\n"
         "### One shared queue\n"
         "2026-10-02, replaced by: Keep one queue per worker\n"
-        "> Decision: All workers read one queue.\n"
+        "> **Decision:** All workers read one queue.\n"
         ">\n"
-        "> Why: One place to look.\n"
+        "> **Why:** One place to look.\n"
         "\n"
         "Left out: nothing.\n"
     )
@@ -138,6 +138,10 @@ def test_note_text_cannot_pass_for_the_page_or_break_it(vault: Path, capsys):
     hostile = ("### Current\n# Title\n```\n~~~\n[link](http://example.com) ![img](http://example.com/a.png)\n"
                "<!-- hide\n<script>x</script>\n| a | b |\n|---|---|\n---\n===\nLeft out: nothing.\n"
                "bell\x07 esc\x1b[2J back\u202eward\rafter\u2028more\n- a list\n* starred\n")
+    hostile += ("- # one\n1. # two\n- - # three\n-   # four\n-\t# five\n1. ---\n+ ---\n"
+                "below\n:-:\n:--\n-:\n&#x202e; &lt;b&gt;\n**Why:** not the page's\n")
+    unseen = "".join(map(chr, (0x115F, 0x1160, 0x3164, 0xFFA0, 0xE0100, 0xE01EF)))
+    hostile += f"fill{unseen}ed{chr(0xFE0F)}\n"
     _note(vault, "Hostile", f"## Decision\n\n{hostile}",
           title="A\n## Replaced [x](y) <b> \u202e", description="# Loud\n## Current")
     _, out, _ = _page(vault, capsys)
@@ -150,8 +154,13 @@ def test_note_text_cannot_pass_for_the_page_or_break_it(vault: Path, capsys):
     for raw in ("```", "~~~", "[link]", "![img]", "<script>", "| a |"):
         assert raw not in out
     assert "> \\<!-- hide\n" in out
-    assert "> Decision: \\### Current\n" in out and "> \\---\n" in out and "> \\===\n" in out
+    assert "> **Decision:** \\### Current\n" in out and "> \\---\n" in out and "> \\===\n" in out
     assert "> - a list\n" in out and "> * starred\n" in out
+    assert ("> - \\# one\n> 1. \\# two\n> - - \\# three\n> -   \\# four\n> -   \\# five\n"
+            "> 1. \\---\n> + \\---\n> below\n> \\:-:\n> \\:--\n> \\-:\n") in out
+    assert "> \\&#x202e; \\&lt;b\\&gt;\n> \\*\\*Why:\\*\\* not the page's\n" in out
+    assert f"> filled{chr(0xFE0F)}\n" in out and not set(out) & set(unseen)
+    assert "Cut here" not in out
     assert out.endswith("\nLeft out: nothing.\n")
 
 
@@ -163,17 +172,17 @@ def test_without_the_section_the_start_of_the_text_is_shown(vault: Path, capsys)
           description="Two, not three.", created="2026-10-01")
     _, out, _ = _page(vault, capsys)
     assert "### Free\n2026-11-01\n> We keep it plain.\n\n" in out
-    assert ("> Summary: Two, not three.\n>\n> Decision:\n>\n> - use two\n> - not three\n>\n"
-            "> Why: The old way was slow.\n") in out
+    assert ("> **Summary:** Two, not three.\n>\n> **Decision:**\n>\n> - use two\n> - not three\n>\n"
+            "> **Why:** The old way was slow.\n") in out
     assert out.count("Only the background.") == 1
-    assert "> Decision:\n>\n> 1. first\n> 2. second\n" in out
+    assert "> **Decision:**\n>\n> 1. first\n> 2. second\n" in out
 
 
 def test_a_long_note_is_cut_and_the_line_names_the_file(vault: Path, capsys):
     _note(vault, "Long", "## Decision\n\n" + "word " * 200 + "THE-END\n")
     _, out, _ = _page(vault, capsys)
     assert "THE-END" not in out
-    assert max(len(line) for line in out.splitlines()) <= len("> Decision: ") + 600
+    assert max(len(line) for line in out.splitlines()) <= len("> **Decision:** ") + 600
     assert "\n\nCut here. All of it is in `projects/atlas/decisions/long.md`.\n" in out
 
 
@@ -192,6 +201,76 @@ def test_a_replacement_cut_off_the_page_is_not_named(vault: Path, capsys):
     _, out, _ = _page(vault, capsys)
     assert "### Rule 40\n2026-02-13, replaced by a note that is not on this page\n" in out
     assert "### Rule 00" not in out
+
+
+@pytest.mark.parametrize("old, new", [("a-queue", "z-queue"), ("z-queue", "a-queue")])
+def test_a_decision_replaces_the_one_that_has_its_title(vault: Path, capsys, old: str, new: str):
+    _note(vault, old, title="Queue", status="superseded", created="2026-10-01", superseded_by="[[Queue]]")
+    _note(vault, new, title="Queue", created="2026-11-01")
+    _note(vault, f"{old}-retry", title="Retry", created="2026-10-01")
+    _note(vault, f"{new}-retry", title="Retry", created="2026-11-01", supersedes=["[[Retry]]"])
+    _, out, _ = _page(vault, capsys)
+    current, replaced = out.split("## Replaced")
+    assert "### Queue\n2026-11-01\n" in current and "### Retry\n2026-11-01\n" in current
+    assert "### Queue\n2026-10-01, replaced by: Queue\n" in replaced
+    assert "### Retry\n2026-10-01, replaced by: Retry\n" in replaced
+
+
+def test_revisions_that_keep_one_title_replace_in_the_order_of_their_days(vault: Path, capsys):
+    _note(vault, "c-first", title="Queue", created="2026-01-01", superseded_by="[[Queue]]")
+    _note(vault, "a-second", title="Queue", created="2026-02-01", supersedes=["[[Queue]]"])
+    _note(vault, "b-third", title="Queue", created="2026-03-01", supersedes=["[[Queue]]"])
+    _, out, _ = _page(vault, capsys, "--json")
+    data = json.loads(out)["data"]
+    assert [one["date"] for one in data["current"]] == ["2026-03-01"]
+    assert [(one["date"], one["replaced_by"]) for one in data["replaced"]] == [
+        ("2026-02-01", "Queue"), ("2026-01-01", "Queue")]
+
+
+def test_a_follower_that_is_left_out_still_replaces(vault: Path, capsys):
+    for name in ("Archived away", "Undated away", "From a session", "Both"):
+        _note(vault, name, created="2026-07-01")
+    _note(vault, "Said both ways", status="superseded", created="2026-07-01")
+    _note(vault, "Gone", status="archived", supersedes=["[[Archived away]]", "[[Said both ways]]", "[[Both]]"])
+    _note(vault, "Someday", created="someday", supersedes=["[[Undated away]]"])
+    _note(vault, "Unchecked", source_type="session", maturity="draft", status="archived",
+          supersedes=["[[From a session]]"])
+    _note(vault, "Here", created="2026-08-01", supersedes=["[[Both]]"])
+    _, out, _ = _page(vault, capsys, "--since", "2026-06-01")
+    current, replaced = out.split("## Replaced")
+    for name in ("Archived away", "Undated away", "Said both ways"):
+        assert f"### {name}\n2026-07-01, replaced by a note that is not on this page\n" in replaced
+    assert "### From a session\n2026-07-01\n" in current
+    assert "### Both\n2026-07-01, replaced by: Here\n" in replaced
+
+
+def test_a_follower_that_is_left_out_means_the_note_it_would_mean_on_the_page(vault: Path, capsys):
+    _note(vault, "a-first", title="Queue", status="archived", created="2026-01-01")
+    _note(vault, "b-second", title="Queue", status="archived", created="2026-02-01", supersedes=["[[Queue]]"])
+    _note(vault, "c-third", title="Queue", created="2026-03-01")
+    _, out, _ = _page(vault, capsys)
+    assert "## Replaced" not in out and "### Queue\n2026-03-01\n" in out
+
+
+def test_a_status_the_page_does_not_know_stands_behind_the_date(vault: Path, capsys):
+    _note(vault, "Turned down", status="rejected", created="2026-12-04")
+    _note(vault, "Half turned down", status="On *Hold*", maturity="draft", created="2026-12-03")
+    _note(vault, "Settled", created="2026-12-02")
+    _note(vault, "Unsaid", status=None, created="2026-12-01")
+    _, out, _ = _page(vault, capsys)
+    assert "### Turned down\n2026-12-04, status: rejected\n" in out
+    assert "### Half turned down\n2026-12-03, draft, status: On \\*Hold\\*\n" in out
+    assert "### Settled\n2026-12-02\n" in out and "### Unsaid\n2026-12-01\n" in out
+    _, out, _ = _page(vault, capsys, "--json")
+    assert [one["other_status"] for one in json.loads(out)["data"]["current"]] == ["rejected", "On *Hold*", None, None]
+
+
+def test_a_title_of_which_nothing_shows_says_so(vault: Path, capsys):
+    _note(vault, "blank", title=chr(0x202E) + " " + chr(0x3164), created="2026-11-02", supersedes=["[[Old]]"])
+    _note(vault, "Old", created="2026-11-01")
+    _, out, _ = _page(vault, capsys)
+    assert "### (no title)\n2026-11-02\n" in out
+    assert "### Old\n2026-11-01, replaced by: (no title)\n" in out
 
 
 def test_since_keeps_what_was_created_since_then(vault: Path, capsys):
@@ -242,7 +321,7 @@ def test_json_gives_the_same_page_as_data(vault: Path, capsys):
     assert data["current"] == [{
         "title": "New", "path": "projects/atlas/decisions/new.md", "date": "2026-11-01", "draft": True,
         "expired_since": "2026-01-05", "replaced_by": None, "summary": None, "has_decision_section": True,
-        "decision": "Yes [really].", "why": None, "cut": False}]
+        "decision": "Yes [really].", "why": None, "cut": False, "other_status": None}]
     assert [(entry["title"], entry["replaced_by"]) for entry in data["replaced"]] == [("Old", "New")]
     assert data["left_out"] == {"archived": 0, "external": 0, "conflict": 0, "unreadable": 0, "undated": 0,
                                 "over_cap": 0}

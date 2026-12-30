@@ -15,7 +15,8 @@ from datetime import date
 from .doctor import _PRE_SESSION_TAG
 from .knowledge import _read_note, _relation_targets, build_resolution_index, fenced_lines, index_entry, \
     resolve_target, section_headings
-from .schema import _as_str_list, has_conflict_markers, is_reviewed, parse_note, trust_class, vocab_value
+from .schema import STATUS_VOCAB, _as_str_list, has_conflict_markers, is_reviewed, parse_note, trust_class, \
+    vocab_value
 from .subjects import _day
 from .vault import Vault, index_files
 
@@ -24,13 +25,17 @@ MAX_DECISIONS = 40
 MAX_PART = 600
 
 #: Characters Markdown can read as more than themselves anywhere in a line.
-_MARKS = str.maketrans({c: "\\" + c for c in "\\`*_[]<>|~"})
+_MARKS = str.maketrans({c: "\\" + c for c in "\\`*_[]<>|~&"})
 #: The same for a title, which stands in a heading.
 _TITLE_MARKS = str.maketrans({c: "\\" + c for c in "\\`*_[]<>|~#&"})
 #: A list marker, kept so that a list stays a list inside its quote.
-_LIST = re.compile(r"(?:[-*+]|[0-9]{1,9}[.)]) (?=\S)")
-#: A line that would make a rule, or a heading of the line above it.
-_RULE = re.compile(r"(?:=+|-+|([-*_])[ \t]*(?:\1[ \t]*){2,})[ \t]*")
+_LIST = re.compile(r"(?:[-*+]|[0-9]{1,9}[.)]) +(?=\S)")
+#: A line that would make a rule, or of the line above it a heading or a table.
+_RULE = re.compile(r"(?:=+|:?-+:?|([-*_])[ \t]*(?:\1[ \t]*){2,})[ \t]*")
+#: Characters that show nothing, though they are no control characters.
+_SHOWS_NOTHING = frozenset({0x115F, 0x1160, 0x3164, 0xFFA0, *range(0xE0100, 0xE01F0)})
+#: The statuses that the page has its own way to show.
+_STATUSES = STATUS_VOCAB["decision"]["canonical"]
 #: A link that is all there is on its line, after a list mark or none.
 _ALONE_LINK = re.compile(r"[ \t]*(?:(?:[-*+]|[0-9]{1,9}[.)])[ \t]+)?(\[\[[^\[\]]+\]\])[ \t]*")
 
@@ -50,6 +55,7 @@ class Decision:
     decision: str
     why: str | None
     cut: bool
+    other_status: str | None
 
 
 @dataclass
@@ -84,8 +90,8 @@ def decisions_page(vault: Vault, project: str, *, since: date | None = None, tod
     page = Page(project, known_project=project in vault.projects, since=since.isoformat() if since else None)
     if not page.known_project:
         return page
-    notes = _read_project(vault, page, since)
-    replaced = _replacements(notes)
+    notes, aside = _read_project(vault, page, since)
+    replaced = _replacements(notes, aside)
     notes.sort(key=lambda n: (str(n.entry["title"]).lower(), n.entry["path"]))
     notes.sort(key=lambda n: n.day or date.min, reverse=True)
     notes.sort(key=lambda n: n.entry["path"] in replaced)  # stable: current first, each part newest first
@@ -100,9 +106,10 @@ def decisions_page(vault: Vault, project: str, *, since: date | None = None, tod
     return page
 
 
-def _read_project(vault: Vault, page: Page, since: date | None) -> list[_Note]:
-    """The decisions of the project that go on the page; every other note that may be one is counted."""
-    notes = []
+def _read_project(vault: Vault, page: Page, since: date | None) -> tuple[list[_Note], list[_Note]]:
+    """The decisions of the project that go on the page, and those left out of it that still say what they replace:
+    the archived ones and, with ``since``, the undated ones. Every other note that may be one is only counted."""
+    notes, aside = [], []
     for path, (tier, _) in sorted(index_files(vault).items()):
         if tier != f"project:{page.project}":
             continue
@@ -118,45 +125,70 @@ def _read_project(vault: Vault, page: Page, since: date | None) -> list[_Note]:
         entry = index_entry(header, body, md, tier, vault.root)
         if entry["type"] != page.type:
             continue
-        day = _day(header.get("created"))
-        if since and day is None:
-            page.left_out["undated"] += 1
-        elif since and day < since:
+        note = _Note(entry, header, body, _day(header.get("created")))
+        if since and note.day is None:
+            reason = "undated"
+        elif since and note.day < since:
             continue
         elif vocab_value(entry["status"]) == "archived":
-            page.left_out["archived"] += 1
+            reason = "archived"
         elif _unreviewed_from_outside(entry):
-            page.left_out["external"] += 1
+            reason = "external"
         else:
-            notes.append(_Note(entry, header, body, day))
-    return notes
+            notes.append(note)
+            continue
+        page.left_out[reason] += 1
+        if not _unreviewed_from_outside(entry):
+            aside.append(note)
+    return notes, aside
 
 
 def _unreviewed_from_outside(entry: dict) -> bool:
-    """What default reads withhold: a note from a session or the web that nobody has reviewed. The older
-    harvest tag says the same about a note that has not been moved to ``source_type`` yet."""
+    """The page's own rule: a note from a session or the web that nobody has reviewed, which default reads
+    withhold, and one that only the older harvest tag marks as from a session, which they still show."""
     return trust_class(entry["maturity"], entry["source_type"]) == "external" or (
         _PRE_SESSION_TAG in _as_str_list(entry["tags"]) and not is_reviewed(entry["maturity"]))
 
 
-def _replacements(notes: list[_Note]) -> dict[str, str | None]:
-    """``{path of a replaced decision: the path of what replaced it}``, looking only among the page's notes:
-    ``""`` for a replacement that is not one of them, and ``None`` when no note says which it was."""
-    index = build_resolution_index([n.entry for n in notes])
+def _replacements(notes: list[_Note], aside: list[_Note]) -> dict[str, str | None]:
+    """``{path of a replaced decision: the path of what replaced it}``: ``""`` for a replacement that is not on
+    the page, and ``None`` when no note says which it was. A note ``aside`` replaces too, and is never named."""
     replaced: dict[str, str | None] = {}
     for note in notes:
-        entry = note.entry
         successors = _relation_targets(note.header.get("superseded_by"))
-        if successors or vocab_value(entry["status"]) == "superseded":
-            named = [hit for name in successors
-                     if (hit := resolve_target(name, index)) and hit["path"] != entry["path"]]
-            replaced[entry["path"]] = named[0]["path"] if named else "" if successors else None
+        if successors or vocab_value(note.entry["status"]) == "superseded":
+            named = [hit for name in successors if (hit := _other(name, notes, note, newer=True))]
+            replaced[note.entry["path"]] = named[0]["path"] if named else "" if successors else None
     for note in sorted(notes, key=lambda n: (n.day or date.min, n.entry["path"]), reverse=True):
         for name in _superseded_names(note):
-            hit = resolve_target(name, index)
-            if hit and hit["path"] != note.entry["path"] and not replaced.get(hit["path"]):
+            hit = _other(name, notes, note, newer=False)
+            if hit and not replaced.get(hit["path"]):
                 replaced[hit["path"]] = note.entry["path"]
+    # What a note aside names is looked for among all of them, so that it means what it would mean on the page.
+    shown = {note.entry["path"] for note in notes}
+    for note in aside:
+        for name in _superseded_names(note):
+            hit = _other(name, notes + aside, note, newer=False)
+            if hit and hit["path"] in shown:
+                replaced[hit["path"]] = replaced.get(hit["path"]) or ""
     return replaced
+
+
+def _other(name: str, notes: list[_Note], asking: _Note, *, newer: bool) -> dict | None:
+    """What ``name`` stands for, the note that asks left out of the match: it cannot replace itself. Where the
+    name is that note's own too, it means the one of the others created nearest to it: after it for a
+    replacement it names (``newer``), before it for a note it replaces."""
+    index = build_resolution_index([n.entry for n in notes if n is not asking])
+    if asking.day is None or not resolve_target(name, build_resolution_index([asking.entry])):
+        return resolve_target(name, index)
+    key = name.lower()
+    days = {n.entry["path"]: n.day for n in notes}
+    side = [e for e in index.by_title.get(key) or index.by_alias.get(key) or index.by_slug.get(key) or []
+            if (day := days[e["path"]]) is None or (day >= asking.day if newer else day <= asking.day)]
+    if dated := [days[e["path"]] for e in side if days[e["path"]]]:
+        nearest = (min if newer else max)(dated)
+        side = [e for e in side if days[e["path"]] == nearest]
+    return resolve_target(name, build_resolution_index(side))
 
 
 def _superseded_names(note: _Note) -> list[str]:
@@ -196,7 +228,13 @@ def _decision(note: _Note, replacer: str | None, is_replaced: bool, today: date)
         draft="draft" in (vocab_value(note.entry["status"]), vocab_value(note.entry["maturity"])),
         expired_since=expires.isoformat() if expires and today > expires and not is_replaced else None,
         replaced_by=replacer, summary=summary,
-        has_decision_section=has_section, decision=decided, why=why, cut=bool(cut))
+        has_decision_section=has_section, decision=decided, why=why, cut=bool(cut),
+        other_status=_other_status(note.header.get("status")))
+
+
+def _other_status(status: object) -> str | None:
+    """The header's status where the page has no way of its own to show it, such as ``rejected``."""
+    return str(status) if vocab_value(status) not in ("", *_STATUSES) else None
 
 
 def _sections(lines: list[str]) -> dict[str, str]:
@@ -245,11 +283,13 @@ def _entry_lines(decision: Decision, replaced: bool) -> list[str]:
     when = decision.date or "no date"
     if decision.draft:
         when += ", draft"
+    if decision.other_status and (status := _one_line(decision.other_status)):
+        when += f", status: {status}"
     if decision.expired_since:
         when += f", past its date since {decision.expired_since}"
     if replaced:
         by = decision.replaced_by
-        when += (f", replaced by: {_one_line(by)}" if by
+        when += (f", replaced by: {_title_line(by)}" if by
                  else ", replaced" if by is None else ", replaced by a note that is not on this page")
     quoted: list[str] = []
     parts = [("Summary", decision.summary),
@@ -260,11 +300,11 @@ def _entry_lines(decision: Decision, replaced: bool) -> list[str]:
             continue
         lines = [_quoted_line(line) for line in text.splitlines()]
         if label and (_LIST.match(lines[0]) or lines[0].startswith(" ")):
-            lines = [f"{label}:", "", *lines]  # a list cannot start on the label's own line
+            lines = [f"**{label}:**", "", *lines]  # a list cannot start on the label's own line
         elif label:
-            lines[0] = f"{label}: {lines[0]}"
+            lines[0] = f"**{label}:** {lines[0]}"
         quoted += ([""] if quoted else []) + lines
-    out = [f"### {_one_line(decision.title)}", when, *(f"> {line}" if line else ">" for line in quoted)]
+    out = [f"### {_title_line(decision.title)}", when, *(f"> {line}" if line else ">" for line in quoted)]
     if decision.cut:
         path = _clean(decision.path)
         shown = _one_line(path) if "`" in path else f"`{path}`"
@@ -273,8 +313,9 @@ def _entry_lines(decision: Decision, replaced: bool) -> list[str]:
 
 
 def _clean(text: str) -> str:
-    """Without control characters, or the ones that reorder or hide what follows them."""
-    return "".join(c for c in text if unicodedata.category(c) not in ("Cc", "Cs", "Cf") or c in "\u200c\u200d")
+    """Without control characters, the ones that reorder or hide what follows them, or that show nothing."""
+    return "".join(c for c in text if ord(c) not in _SHOWS_NOTHING
+                   and (unicodedata.category(c) not in ("Cc", "Cs", "Cf") or c in "\u200c\u200d"))
 
 
 def _one_line(text: str) -> str:
@@ -282,15 +323,19 @@ def _one_line(text: str) -> str:
     return " ".join(word for word in words if word).translate(_TITLE_MARKS)
 
 
+def _title_line(title: str) -> str:
+    return _one_line(title) or "(no title)"
+
+
 def _quoted_line(line: str) -> str:
     """One line of a note as it stands inside a quote: it starts no heading, rule, fence, link or table."""
     line = _clean(line.expandtabs(4)).rstrip()
     text = line.lstrip(" ")
-    indent = line[:len(line) - len(text)]
+    before = line[:len(line) - len(text)]
+    # Behind a list mark a line can start all that it can start at the margin.
+    while not _RULE.fullmatch(text) and (marker := _LIST.match(text)):
+        before, text = before + marker[0], text[marker.end():]
     if _RULE.fullmatch(text):
-        return indent + "\\" + text
-    marker = _LIST.match(text)
-    if marker:
-        return indent + marker[0] + text[marker.end():].translate(_MARKS)
+        return before + "\\" + text
     text = text.translate(_MARKS)
-    return indent + ("\\" + text if text.startswith("#") else text)
+    return before + ("\\" + text if text.startswith("#") else text)
