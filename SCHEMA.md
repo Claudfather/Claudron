@@ -336,7 +336,7 @@ Additions are minor-version events recorded in this file's changelog.
 | E001 | missing required field (`title`/`type`/`created`; `status`/`owner` strict-only) | error (title/type/created) | error |
 | E002 | unknown `type` | error | error |
 | E003 | status outside the type's canonical+legacy set | → W106 | error |
-| E004 | unparseable YAML frontmatter | error | error |
+| E004 | unparseable YAML frontmatter, or a note that cannot be read | error | error |
 | E005 | malformed date (`created`/`updated`/`expires`/`last_verified`) | → W107 | error |
 | E006 | trust-draftness on `status` for knowledge/runbook | → W102 | error |
 | E007 | missing `owner` on agent-written note | n/a | error |
