@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import io
 import json
+import shutil
 import subprocess
 
 import pytest
@@ -242,6 +243,27 @@ def test_an_invalid_address_names_nobody_and_the_next_one_counts(shared_vault):
     note.write_text(text.replace("Tuesdays", "Fridays"))
     _commit(shared_vault, by=OTHER)
     assert _here(shared_vault, OTHER)["me_left_out"] is True and _here(shared_vault, WRITER)["me"]
+
+
+@pytest.mark.skipif(shutil.which("ssh-keygen") is None, reason="signing needs ssh-keygen")
+def test_a_signed_commit_is_read_the_same_where_git_shows_signatures(shared_vault, tmp_path):
+    key, allowed = tmp_path / "key", tmp_path / "allowed"
+    subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(key)], check=True, capture_output=True)
+    allowed.write_text(f"{WRITER} {key.with_suffix('.pub').read_text()}")
+    note = shared_vault / PERSONAL_HUB / "person" / "me.md"
+    text = note.read_text()
+    note.unlink()
+    _commit(shared_vault)
+    note.write_text(text)
+    _commit(shared_vault, by="engine@claudron.invalid")
+    for name, value in (("gpg.format", "ssh"), ("user.signingkey", str(key)),
+                        ("gpg.ssh.allowedSignersFile", str(allowed)), ("log.showSignature", "true")):
+        _git(shared_vault, "config", name, value)
+    note.write_text(text.replace("Tuesdays", "Thursdays"))
+    _git(shared_vault, "add", "-A")
+    _git(shared_vault, "commit", "-qS", "-m", "note")
+    assert b"signature" in _git(shared_vault, "log", "-1").lower()  # git writes its own line first
+    assert _here(shared_vault, WRITER)["me"] == "> I review on Thursdays."
 
 
 def test_a_shallow_clone_that_starts_after_the_note_leaves_it_in(shared_vault, tmp_path):

@@ -556,16 +556,18 @@ ME_LEFT_OUT = (
 )
 #: Each git read behind that gets this long; a slower one counts as no answer.
 _ME_GIT_SECONDS = 2
-#: ``git log`` with the two settings that change which commit is read pinned over the person's own.
-_ME_LOG = ("-c", "log.follow=false", "-c", "log.showRoot=true", "log")
+#: ``git log`` with the settings that change which commit is read, or add lines of their own, pinned
+#: over the person's own.
+_ME_LOG = ("-c", "log.follow=false", "-c", "log.showRoot=true", "-c", "log.showSignature=false", "log")
 
 
 def _me_added_by_another(vault: Vault) -> bool:
     """Whether git shows that somebody else than this computer's git address added the about-me note.
 
-    The newest commit that added the file decides, so a later edit by anybody changes nothing, and
-    ``.mailmap`` joins one person's addresses. An address that ends in ``.invalid`` names nobody: the
-    first later commit on the file under another one counts instead. A note no commit holds now, a
+    The newest commit that added the file decides, so a later edit by anybody changes nothing. The
+    adding address counts as written and after ``.mailmap``; this computer's own count as written.
+    An address that ends in ``.invalid`` names nobody: the first later commit on the file under
+    another one counts instead. A note no commit holds now, a
     shallow clone's oldest commit, a vault without git, no address here or a read that fails: False.
     """
     path = ME_NOTE.as_posix()
