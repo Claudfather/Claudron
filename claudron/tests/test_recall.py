@@ -235,6 +235,12 @@ def test_question_ignores_tags_alone_but_preserves_exact_names(empty_vault):
      "Where are spare lanterns located?", "Where are spare lanterns repaired?"),
     ("Ticket printer", "Hold the ticket printer's button to reset the printer.",
      "How do I reset the ticket printer?", "How do I reset the printer button?"),
+    ("Studio lighting", "The crew checked the lamps before lowering the curtain.",
+     "Did the crew check the lamps?", "Did the curtain crew check the lamps?"),
+    ("Delivery records", "Staff log the delivery before weighing the parcel.",
+     "Is the delivery logged before weighing the parcel?", "Is the parcel logged after each delivery?"),
+    ("Gallery hours", "We closed the museum after inspecting the roof.",
+     "Why was the museum closed?", "Why was the roof closed during the museum inspection?"),
     ("Replace backup batteries", "Backup batteries cost ten credits.",
      "How much do backup batteries cost?", "How do I replace backup batteries?"),
 ])
@@ -275,6 +281,20 @@ def test_literal_and_conditional_instructions_at_the_floor(empty_vault, instruct
     path.write_text(f"---\ntitle: {instruction}\nmaturity: verified\n---\n{summary}\n")
     notes = recall(detect(empty_vault), query=f"How do I {instruction.lower()}?")["notes"]
     assert [(n["summary"], n["score"]) for n in notes] == [(summary, 50)]
+
+
+@pytest.mark.parametrize("query,summary", [
+    ("Was the clock wound after every trip?", "Drivers log each trip before winding the clock."),
+    ("Were the horses fed after staff checked the stalls?", "Staff checked the stalls before feeding the horses."),
+    ("Was the letter copied by the clerk?", "The clerk signs the ledger after copying the letter."),
+    ("Is the gate locked by the guide?", "The guide counts visitors before locking the gate."),
+    ("Did the crew dry the curtain?", "The crew must dry the curtain before lowering the curtain."),
+])
+def test_question_can_refer_to_the_later_action(empty_vault, query, summary):
+    path = empty_vault / "_shared/knowledge/actions.md"
+    path.write_text(f"---\ntitle: Actions\nmaturity: verified\ntags: {json.dumps([query])}\n---\n{summary}\n")
+    notes = recall(detect(empty_vault), query=query)["notes"]
+    assert [note["summary"] for note in notes] == [summary]
 
 
 def test_question_cannot_borrow_another_project(empty_vault):

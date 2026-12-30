@@ -220,6 +220,8 @@ def _question_match(query: str, terms: set[str], results: list[KnowledgeResult])
 
 
 _HOW_TO = re.compile(r"^how\s+(?:to|\w+\s+(?:i|we|you))\b", re.I)
+_EVENT_QUESTION = re.compile(r"^(?:why\s+)?(?:did|is|are|was|were)\s+", re.I)
+_TIME_CLAUSE = re.compile(r"\b(?:before|after|while)\s+(\w+)ing\s+[^,;:.!?]+", re.I)
 _FACT_REQUEST = re.compile(
     r"^(?:who|whose|which|where|when|what\s+(?:is|are|was|were)|"
     r"how\s+(?:do|does|did|(?P<measure>much|many|long|often|far)))\b", re.I)
@@ -291,6 +293,32 @@ def _instruction_supported(request: str, present: set[str], summary: str) -> boo
     return False
 
 
+def _isolated_subject(query: str, terms: set[str], summary: str, visible: set[str]) -> bool:
+    """Don't assign the main action to an object of a different action."""
+    event = _EVENT_QUESTION.match(query)
+    if not event:
+        return False
+    # An explicit sequence can span both actions, including in reverse order.
+    # "After each" additionally asks for evidence of a recurring event.
+    frequency = {"each", "every"}
+    if terms & {"before", "after", "while"} and (not terms & frequency or visible & frequency):
+        return False
+    subject = next((w for w in _words(query[event.end():]) if w in terms), None)
+    for clause in _TIME_CLAUSE.finditer(summary):
+        if _visible_terms(terms, set(_words(clause[0]))) != {subject}:
+            continue
+        rest = summary[:clause.start()] + summary[clause.end():]
+        outside = _visible_terms(terms, set(_words(rest)))
+        if not outside or subject in outside:
+            continue
+        # Keep questions about the second action itself (copying / copied).
+        stem = clause[1].lower()
+        past = re.sub(r"y$", "i", stem) + "ed"
+        if terms.isdisjoint({stem, stem + "s", stem + "e", stem + "es", stem + "ed", past}):
+            return True
+    return False
+
+
 def _question_supported(query: str, terms: set[str], result: KnowledgeResult) -> bool:
     """A strong topic match can still miss the detail the question asks for."""
     doc = result.doc
@@ -322,7 +350,8 @@ def _question_supported(query: str, terms: set[str], result: KnowledgeResult) ->
                 missing.discard("using")
             return not missing and _instruction_supported(request, present, summary)
         return not missing
-    return not _unsupported_detail(query, terms, terms - _visible_terms(terms, both))
+    return (not _unsupported_detail(query, terms, terms - _visible_terms(terms, both))
+            and not _isolated_subject(query, terms, summary, visible))
 
 
 def _entry(doc: KnowledgeDoc, vault: Vault, score: int | None = None) -> dict:
