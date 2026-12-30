@@ -57,6 +57,19 @@ def test_question_cannot_rescue_draft_or_stale_guidance(empty_vault, maturity, s
     assert not recall(vault, query="What do travel posters need in cold weather?")["notes"]
 
 
+def test_strong_unverified_hit_does_not_decide_between_reviewed_answers(empty_vault):
+    from claudron.knowledge import RECALL_ABSTENTION_FLOOR
+
+    (empty_vault / "_shared/knowledge/draft.md").write_text(
+        "---\ntitle: Draft inventory\nmaturity: draft\ntags: [travel, posters, need, cold, weather]\n---\n"
+        "Unconfirmed inventory.\n")
+    vault = _travel_vault(empty_vault)
+    data = recall(vault, query="What do travel posters need in cold weather?")
+    draft, = data["unverified"]
+    assert draft["score"] >= RECALL_ABSTENTION_FLOOR
+    assert [n["title"] for n in data["notes"]] == ["Travel packing"]
+
+
 def test_question_does_not_mix_corrections_or_choose_between_competing_answers(empty_vault):
     from claudron.knowledge import build_index
 

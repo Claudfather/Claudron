@@ -154,7 +154,9 @@ def _sentence_supports(query: str, terms: set[str], title: set[str], sentence: s
 
 def _question_match(query: str, terms: set[str], results: list[KnowledgeResult]) -> KnowledgeResult | None:
     """One otherwise weak, unambiguous answer backed by the visible guidance."""
-    if not results or any(r.score >= RECALL_ABSTENTION_FLOOR for r in results):
+    # Lookup ranks every above-floor reviewed hit ahead of weak answers.
+    # A high-scoring draft belongs in Unverified and cannot decide this.
+    if not results or results[0].score >= RECALL_ABSTENTION_FLOOR:
         return None
     # A bag of words cannot settle identity, direction, negation or quantity.
     words = set(_words(query))

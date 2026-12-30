@@ -841,7 +841,7 @@ vendor source; support for unobserved events is not promised by this snippet.
     reviewed match normally needs two of those words in its title and
     current summary together, including at least one in the summary.
     Exact names and stale warnings keep their usual handling.
-    If every returned score is below 50, the leading result alone can
+    If every reviewed score is below 50, the leading result alone can
     qualify when one sentence of its reviewed, current shared summary
     matches at least three terms in phrase order and the title
     corroborates the match. At most one other term can match by a verb
