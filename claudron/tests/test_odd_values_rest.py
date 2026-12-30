@@ -228,3 +228,37 @@ def test_recall_goes_on_without_an_about_me_note_that_cannot_be_read(vault_dir: 
         assert "me.md" in _run(vault_dir, capsys, "validate")[1]
     finally:
         me.chmod(0o644)
+
+
+@pytest.mark.parametrize("why", ["shut", "not-utf-8"])
+def test_an_addition_to_a_note_that_cannot_be_read_is_refused(vault_dir: Path, capsys, why: str):
+    note = vault_dir / "_shared" / "decisions" / "odd.md"
+    data = _note().encode() + (b"caf\xe9\n" if why == "not-utf-8" else b"")
+    note.write_bytes(data)
+    note.chmod(0o000 if why == "shut" else 0o644)
+    try:
+        if why == "shut" and os.access(note, os.R_OK):
+            pytest.skip("this user reads every file")
+        for more in ([], ["--json"]):
+            code, said = _run(vault_dir, capsys, "capture", "--update", "_shared/decisions/odd.md",
+                              "--body", "More words.", *more)
+            assert code == 1 and "the note cannot be read" in said, more
+    finally:
+        note.chmod(0o644)
+    assert note.read_bytes() == data
+
+
+def test_a_forced_new_note_over_one_nobody_may_open_is_refused(vault_dir: Path, capsys):
+    words = ("new", "decision", "Odd Choice")
+    assert _run(vault_dir, capsys, *words)[0] == 0
+    note = next(vault_dir.rglob("odd-choice.md"))
+    data = note.read_bytes()
+    note.chmod(0o000)
+    try:
+        if os.access(note, os.W_OK):
+            pytest.skip("this user writes every file")
+        code, said = _run(vault_dir, capsys, *words, "--force")
+        assert code == 1 and "the note cannot be written" in said
+    finally:
+        note.chmod(0o644)
+    assert note.read_bytes() == data

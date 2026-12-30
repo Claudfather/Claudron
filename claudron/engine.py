@@ -644,7 +644,11 @@ def edit_note(vault: Vault, note_path: Path, transform: Callable[[str, dict], st
     # One lock over read→write→index (same critical section as capture): a
     # concurrent writer must not stale the index between our read and rewrite.
     with vault_write_lock(vault):
-        original = note_path.read_text()
+        try:
+            original = note_path.read_text()
+        except (OSError, UnicodeError) as exc:  # in the words of ``validate``
+            why = getattr(exc, "strerror", None) or "it is not UTF-8 text"
+            return _rejected([Finding("E004", "error", rel, None, None, f"the note cannot be read: {why}")])
         fm, _, _ = parse_note(original)
         if is_person_note(fm, rel) and asserted_by != "user":
             raise PersonEditError("a person note is edited only when the user asserted the change (asserted_by: user)")
