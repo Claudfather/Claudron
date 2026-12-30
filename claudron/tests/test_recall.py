@@ -245,6 +245,8 @@ def test_question_ignores_tags_alone_but_preserves_exact_names(empty_vault):
      "Why was the museum closed?", "Why was the east roof closed during the museum inspection?"),
     ("Receipts", "After printing the receipt, the cashier signed the journal.",
      "Was the journal signed by the cashier?", "Was the receipt signed by the cashier?"),
+    ("Gate duty", "The guide locked the lobby before inspecting the gate.",
+     "Was the lobby locked by the guide?", "Was the gate locked by the guide?"),
     ("Replace backup batteries", "Backup batteries cost ten credits.",
      "How much do backup batteries cost?", "How do I replace backup batteries?"),
 ])
@@ -302,6 +304,12 @@ def test_literal_and_conditional_instructions_at_the_floor(empty_vault, instruct
     ("Was the bridge raised at noon?", "At noon the operator sounded the horn before raising the bridge."),
     ("Was the parcel sent on Monday morning?", "On Monday morning the clerk checked the address before sending the parcel."),
     ("Were the horses fed in the north barn?", "In the north barn the keeper checked the gate before feeding the horses."),
+    ("Was the gate locked by the guide?", "The guide locked the lobby before locking the gate."),
+    ("Was the receipt signed by the cashier?", "After signing the receipt, the cashier signed the journal."),
+    ("Was the letter copied by the clerk?", "The clerk copied the form before copying the letter."),
+    ("Was the clock wound during the morning shift?",
+     "During the morning shift, the driver logged each trip before winding the clock."),
+    ("Was the record sent by the clerk?", "The clerk sent the form before sending the record."),
 ])
 def test_question_can_refer_to_the_later_action(empty_vault, query, summary):
     path = empty_vault / "_shared/knowledge/actions.md"
