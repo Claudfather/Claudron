@@ -8,6 +8,10 @@
 - Notes reached through a symbolic link inside the vault leave search and briefs (#289): a linked note, and every note in a linked hub, tier, project, team or other folder. A linked `CONVENTIONS.md`, `me.md` or `TAGS.yaml` counts as absent. To look before you update, run `find -H VAULT -type l -not -path '*/runtime/*' -not -path '*/.git/*'` with the path of your vault. To keep such a note, put the file itself in the vault. Afterwards `doctor` counts the links that keep something out and names the first (`D011`). A vault chosen through a link works as before.
 - `capture --update` now exits 2 if given `--source-url`, `--source-type` or `--stdin` (#55). Earlier versions could append the body while silently discarding those inputs. Addenda keep the note’s original source. Capture a separate note for a new source or use `amend --stdin` for a fact with its own evidence.
 
+### Added
+
+- `subjects --since` lists the notes created in a window, newest first, each with its created date: `--since 30d`, or a date such as `--since 2026-12-01`. `subjects --type decision --since 30d` lists the decision notes written lately. A decision added to an older note is not in it. It shows only what somebody captured, under the day the note was created. Without `--since`, nothing changes. Gate on `subjects-since`.
+
 ### Fixed
 
 - Recall summarizes the last dated capture addendum with text, including same-day corrections (#176). A changed brief reaches resumed sessions once. Reviewed notes marked stale show a warning in place of their guidance.

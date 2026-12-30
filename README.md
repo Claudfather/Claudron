@@ -86,7 +86,7 @@ At session start the adapter attempts a fast-forward pull before rendering recal
 | `review`, `promote` | List review issues or change note maturity |
 | `lookup`, `recall` | Search notes, render session context, or obtain committed recall evidence |
 | `related`, `links`, `graph` | Explore the wikilink graph |
-| `subjects`, `resolve`, `tags` | Discover indexed subjects and tags or resolve a note reference |
+| `subjects`, `resolve`, `tags` | Discover indexed subjects and tags or resolve a note reference. `subjects --since 30d` lists the notes created lately, newest first |
 | `index` | Rebuild the frontmatter cache or generate navigation |
 | `sync`, `revert-run` | Reconcile vault Git changes or revert a recorded harvest run |
 | `hook`, `hooks install` | Dispatch runtime lifecycle events or configure the adapter |

@@ -839,7 +839,7 @@ vendor source; support for unobserved events is not promised by this snippet.
   - Gate on `"trust-aware-reads" in status --json → data.capabilities`. On an
     engine without it, `lookup` returns drafts ranked by score alone and
     `recall` has no `unverified` key, so a consumer splits drafts out itself.
-- `subjects [--type T] [--project P]` — the **derived subject registry** (#200 §4): every live
+- `subjects [--type T] [--project P] [--since WHEN]` — the **derived subject registry** (#200 §4): every live
   note (not archived or superseded) that facts can be filed under, by title.
   There is no stored registry; a subject exists because its note does. `--json`
   `data` is `{type, subjects}`, each `{title, path, type, aliases, sections,
@@ -847,6 +847,17 @@ vendor source; support for unobserved events is not promised by this snippet.
   (`score`/`match_type`/`exact` `null` here). `sections` are the note's `##` headings. Drafts are included and
   labelled by `trust`: a writer must find the draft an earlier run wrote, or it
   files a twin. Gate on `"subjects" in status --json → data.capabilities`.
+  `--since WHEN` keeps only the notes created on or after a day, newest first
+  (by title within a day). `WHEN` is a number of days (`30d`: from the day 30
+  days ago on) or a date (`2026-12-01`); any other form exits 2. The day is the
+  note's `created`, read from the note, so a draft ratified later stands under
+  the day it was written. A day in the future is listed, on top. Each line
+  starts with `created YYYY-MM-DD`; with `--json`, `data` is `{type, since,
+  undated, subjects}` and each entry carries `created`. A note without a
+  readable `created` is not listed: `undated` counts them, and text output says
+  how many on stderr. In text output an empty window says so on stderr. Both
+  exit 0. Without `--since` the output does not change. Gate on
+  `"subjects-since" in status --json → data.capabilities`.
 - `resolve --name N [--type T] [--project P] [--aliases a,b] [--alias NAME]... [--context TEXT] [--limit K]` —
   the top-K **candidate subjects** for a name, best first, same entry shape with
   `score` and `match_type` set. A candidate scores its best match over the name

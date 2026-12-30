@@ -5,8 +5,9 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sys
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 
 from . import CAPABILITIES, __version__
@@ -63,7 +64,7 @@ from . import ops
 from . import tags as tags_mod
 from .amend import AmendError, AmendResult, amend
 from .runs import RunError, revert_run
-from .subjects import resolve, subjects
+from .subjects import created_since, resolve, subjects
 from .session import derive_project, recall, render_brief
 from .sync import SyncError, check, escape_controls, left_behind_line, pull_ff_only, run_git, sync
 
@@ -569,16 +570,63 @@ def cmd_tags(args) -> int:
     return 0
 
 
+_SINCE_DAYS = re.compile(r"([1-9][0-9]{0,5})d")
+_SINCE_FORMS = "--since takes a number of days such as 30d, or a date such as 2026-12-01"
+
+
+def _since_day(value: str) -> date | None:
+    """The first day ``--since`` names, ``30d`` back from today or a ``YYYY-MM-DD`` date; ``None`` for any
+    other form."""
+    days = _SINCE_DAYS.fullmatch(value)
+    try:
+        if days:
+            return date.today() - timedelta(days=int(days[1]))
+        day = date.fromisoformat(value)
+    except (ValueError, OverflowError):
+        return None
+    return day if day.isoformat() == value else None
+
+
+def _subject_line(s) -> str:
+    return f"{s.title:<40s} {s.path}  [{', '.join(s.sections)}]{_TRUST_LABEL.get(s.trust, '')}"
+
+
 def cmd_subjects(args) -> int:
+    since = None
+    if args.since is not None:
+        since = _since_day(args.since)
+        if since is None:
+            print(_SINCE_FORMS, file=sys.stderr)
+            return 2
     vault = _resolve_vault(args)
     note_type = args.home or args.type
     found = subjects(vault, note_type=note_type, project=args.project, kind=args.kind)
+    if since is not None:
+        return _subjects_since(args.json, vault, note_type, found, since)
     if args.json:
         _emit_json("subjects", {"type": note_type, "subjects": [s.as_dict() for s in found]})
         return 0
     for s in found:
-        label = _TRUST_LABEL.get(s.trust, "")
-        print(f"  {s.title:<40s} {s.path}  [{', '.join(s.sections)}]{label}")
+        print(f"  {_subject_line(s)}")
+    return 0
+
+
+def _subjects_since(as_json: bool, vault, note_type: str | None, found: list, since: date) -> int:
+    listed, undated = created_since(vault, found, since)
+    if as_json:
+        _emit_json("subjects", {"type": note_type, "since": since.isoformat(), "undated": undated,
+                                "subjects": [{**s.as_dict(), "created": day.isoformat()} for day, s in listed]})
+        return 0
+    for day, s in listed:
+        print(f"  created {day}  {_subject_line(s)}")
+    sys.stdout.flush()  # the notices below belong after the list, also when both streams share a pipe
+    if not listed:
+        print(f"no matching note has a created date on or after {since}", file=sys.stderr)
+    if undated:
+        one = undated == 1
+        print(f"{undated} note{'' if one else 's'} {'has' if one else 'have'} no created date that can be read and "
+              f"{'is' if one else 'are'} not in this list (`claudron validate` names {'it' if one else 'them'})",
+              file=sys.stderr)
     return 0
 
 
@@ -1838,6 +1886,12 @@ def main(argv=None) -> int:
     p_subjects.add_argument("--project", help="Only subjects in this project's tier")
     p_subjects_scope.add_argument("--home", choices=HOME_NAMES, help="Only subjects in this memory home (#200 §2)")
     p_subjects.add_argument("--kind", help="Only subjects of this kind")
+    p_subjects.add_argument(
+        "--since", metavar="WHEN",
+        help="Only the notes created since WHEN, listed newest first with their created date. WHEN is days (30d: "
+             "from the day 30 days ago on) or a date (2026-12-01: that day on). The day is the note's created date, "
+             "so a draft ratified later stands under the day it was written. Shows only what somebody captured",
+    )
     p_resolve = sub.add_parser(
         "resolve", help="Rank candidate subjects for a name (exact, alias, slug, then text)",
         parents=[vault_parent, json_parent],
