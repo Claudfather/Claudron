@@ -858,6 +858,18 @@ vendor source; support for unobserved events is not promised by this snippet.
     For explicit questions with three or more content words, a shared
     reviewed match normally needs two of those words in its title and
     current summary together, including at least one in the summary.
+    At or above the score floor, direct requests for facts and instructions
+    also need support for the requested details in the current summary
+    or a pair of adjacent content words shared with the title. The wording
+    of the request (for example, "where do I find") need not appear in
+    the answer.
+    How-to questions require the action in the summary. Recall checks
+    word order within a clause. It also recognizes a literal instruction,
+    an explicit leading condition, a tool named before the action, and a
+    trailing purpose such as "to reset it".
+    Other questions can be withheld for an unsupported compound or a
+    closing phrase with no supporting words in the title or summary.
+    Tags and hidden body text alone cannot supply those details.
     Exact names and stale warnings keep their usual handling.
     If every reviewed score is below 50, the leading result alone can
     qualify when one sentence of its reviewed, current shared summary
@@ -1195,7 +1207,7 @@ snapshot content. Live recall can include hidden Markdown inside note tiers.
 brief, even when an underlying note changed.
 
 Each receipt contains `schema_version` (currently 1) and `renderer_version`
-(currently 8), `engine_version`, full Git `commit`, `project`, `as_of`, `limit`,
+(currently 9), `engine_version`, full Git `commit`, `project`, `as_of`, `limit`,
 `query_sha256` (null without an explicit query), `brief_bytes`,
 `brief_sha256`, and ordered `sources`. Each source is `{path, blob, role}`
 with a vault-relative path, full blob ID, and one of `conventions`,

@@ -15,6 +15,7 @@ from __future__ import annotations
 import os
 import re
 from datetime import date
+from itertools import pairwise
 from pathlib import Path
 
 from .knowledge import (
@@ -152,6 +153,7 @@ def _clause_supports(query: str, forms: dict[str, set[str]], action: str | None,
     return True
 
 
+_SENTENCE_BREAK = re.compile(r"(?<=[.!?;])\s+")
 _CLAUSE_BREAK = re.compile(r"[,;:—]|\b(?:and|or|but|yet|while|whereas|although|unless|because|though)\b", re.I)
 _CONDITION = re.compile(r"\b(?:if|when)\b", re.I)
 
@@ -206,7 +208,7 @@ def _question_match(query: str, terms: set[str], results: list[KnowledgeResult])
     title = set(_words(str(doc.title)))
     if not terms & title or "## History" in doc.body:
         return None
-    sentences = re.split(r"(?<=[.!?;])\s+", _summary(doc.body))
+    sentences = _SENTENCE_BREAK.split(_summary(doc.body))
     if not any(_sentence_supports(query, terms, title, s) for s in sentences):
         return None
     for other in results[1:]:
@@ -217,14 +219,110 @@ def _question_match(query: str, terms: set[str], results: list[KnowledgeResult])
     return best
 
 
+_HOW_TO = re.compile(r"^how\s+(?:to|\w+\s+(?:i|we|you))\b", re.I)
+_FACT_REQUEST = re.compile(
+    r"^(?:who|whose|which|where|when|what\s+(?:is|are|was|were)|"
+    r"how\s+(?:do|does|did|(?P<measure>much|many|long|often|far)))\b", re.I)
+_LOCATION_REQUEST = re.compile(
+    r"^where\s+(?:(?:can|could|do|should|would)\s+(?:i|we|you)\s+(?P<find>find)\b|"
+    r"(?:is|are)\s+.+\s+(?P<located>located)\??$)", re.I)
+
+
+def _title_context(query: str, title: str, terms: set[str]) -> set[str]:
+    """A shared phrase can name the subject. A stray title word cannot."""
+    common = set(pairwise(_words(title))).intersection(pairwise(_words(query)))
+    return {word for pair in common if terms.issuperset(pair) for word in pair}
+
+
+def _unsupported_detail(query: str, terms: set[str], missing: set[str]) -> bool:
+    """Look for an unsupported compound or a wholly unrelated closing phrase."""
+    # Common connectors can separate two otherwise unrelated gaps.
+    gaps = missing - {"after", "before", "during", "under", "still"}
+    if any(a in gaps and b in gaps
+           for sentence in _SENTENCE_BREAK.split(query)
+           for clause in _CLAUSE_BREAK.split(sentence)
+           for a, b in pairwise(_words(clause))):
+        return True
+    # A match on "trail closures" cannot explain "... affect the harbor?"
+    words = _words(query)
+    for word in reversed(words):
+        if word not in terms:
+            break
+        if word not in missing:
+            return False
+    return words[-1] in missing
+
+
+def _instruction_supported(request: str, present: set[str], summary: str) -> bool:
+    """Keep action and object linked, including when the tool comes first."""
+    if len(present) < 2:
+        return False
+    forms = {t: set(_question_forms(t)) for t in present}
+    tokens = _words(request)
+    request = " ".join(tokens)
+    verb, _, obj = request.partition(" ")
+    noun = re.escape(tokens[-1])
+    purpose = rf"\bto {re.escape(verb)} (?:it|them|the {noun})[.!?]?$"
+    action, _, tool = request.partition(" using ")
+    parts = _CONDITION.split(request)
+    for sentence in _SENTENCE_BREAK.split(summary):
+        # Keep short words and coordinated verbs in a literal instruction,
+        # even when they are not independent search terms.
+        normalized = " ".join(_words(sentence))
+        if f" {request} " in f" {normalized} ":
+            return True
+        # A title can identify the subject, but cannot supply the instruction.
+        if verb not in present:
+            continue
+        if len(parts) == 2 and _CONDITION.match(sentence):
+            condition, comma, instruction = sentence.partition(",")
+            if (comma and _clause_supports(parts[1], forms, None, condition)
+                    and any(_clause_supports(parts[0], forms, None, c) for c in _CLAUSE_BREAK.split(instruction))):
+                return True
+        for clause in _CLAUSE_BREAK.split(sentence):
+            if _clause_supports(request, forms, None, clause):
+                return True
+            if tool and _clause_supports(f"{tool} {action}", forms, None, clause):
+                return True
+            # A trailing purpose can repeat the object or refer back to it.
+            if (re.search(purpose, clause.strip(), re.I)
+                    and _clause_supports(f"{obj} {verb}", forms, None, clause)):
+                return True
+    return False
+
+
 def _question_supported(query: str, terms: set[str], result: KnowledgeResult) -> bool:
-    """Don't answer a long question on a single keyword or hidden text alone."""
+    """A strong topic match can still miss the detail the question asks for."""
     doc = result.doc
     title = str(doc.title)
-    if result.match_type == "alias" or title.lower() == query.strip().lower() or doc.status == "stale":
+    query = query.strip()
+    if result.match_type == "alias" or title.lower() == query.lower() or doc.status == "stale":
         return True
-    summary = terms.intersection(_words(_summary(doc.body)))
-    return bool(summary) and len(summary | terms.intersection(_words(title))) >= 2
+    summary = _summary(doc.body)
+    visible = set(_words(summary))
+    both = visible | set(_words(title))
+    if not terms & visible or len(terms & both) < 2:
+        return False
+    procedure = _HOW_TO.match(query)
+    fact = _FACT_REQUEST.match(query)
+    if procedure or fact:
+        # An answer can give a frequency without repeating "how often".
+        present = _visible_terms(terms, visible)
+        missing = terms - present - _title_context(query, title, terms)
+        if fact and fact["measure"]:
+            missing.discard(fact["measure"].lower())
+        # "Where do I find …?" and "Where is … located?" ask for a
+        # location. Keep other actions such as buying or repairing.
+        location = _LOCATION_REQUEST.match(query)
+        if location:
+            missing.discard((location["find"] or location["located"]).lower())
+        if procedure:
+            request = query[procedure.end():].strip()
+            if " using " in request.lower():
+                missing.discard("using")
+            return not missing and _instruction_supported(request, present, summary)
+        return not missing
+    return not _unsupported_detail(query, terms, terms - _visible_terms(terms, both))
 
 
 def _entry(doc: KnowledgeDoc, vault: Vault, score: int | None = None) -> dict:
