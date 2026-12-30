@@ -17,6 +17,7 @@
 - Recall summarizes the last dated capture addendum with text, including same-day corrections (#176). A changed brief reaches resumed sessions once. Reviewed notes marked stale show a warning in place of their guidance.
 - Lookup, recall and its briefs, `related`, `links`, `graph`, `subjects`, `status`, whole-vault `validate` and `doctor` read only regular files in the vault itself (#289), as `review`, `capture` and `amend` already do. A row of an older index that leads elsewhere is dropped at the first read. `doctor --fix` and `init --adopt` no longer write into a linked note either.
 - A link without a target no longer ends `validate` and `doctor` in an error, and no longer makes every recall refresh the index (#289).
+- One note whose header holds a value YAML cannot build, such as `created: 2026-13-45` without quotes, no longer ends lookup, status, capture, subjects and other commands in a traceback, or leaves a session without its brief. The value is read as the words written, so the rest of the note still counts, and `validate` still names a date that cannot be read. A header broken by a hand-written tag, such as `!!int no`, is treated as any other unreadable header.
 
 ## [0.13.0] - 2026-12-27
 

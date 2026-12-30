@@ -42,6 +42,7 @@ from .runs import check_run_id, trailer
 from .tags import canonicalize
 from .locking import atomic_write_text, vault_write_lock
 from .schema import (
+    _LOAD_ERRORS,
     DEDUP_EXEMPT,
     HOMES,
     MATURITY_VALUES,
@@ -136,7 +137,7 @@ def yaml_scalar(value: str) -> str:
         return json.dumps(value)
     try:
         parsed = yaml.safe_load(value)
-    except yaml.YAMLError:
+    except _LOAD_ERRORS:  # not only YAMLError: a bare 2026-13-45 raises ValueError
         return json.dumps(value)
     if isinstance(parsed, str) and parsed == value:
         return value

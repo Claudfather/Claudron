@@ -21,24 +21,36 @@ from pathlib import Path
 import yaml
 
 class _SchemaLoader(yaml.SafeLoader):
-    """SafeLoader whose timestamp constructor never raises.
+    """SafeLoader that keeps a bare value it can't build as the words written.
 
-    PyYAML implicitly resolves date-shaped scalars and its constructor
-    raises a bare ValueError on near-dates like 2026-13-45 — which would
-    crash parsing. SCHEMA.md's contract is that near-dates surface as
-    E005/W107 findings, so construction failures fall back to the raw
-    string and date validation catches them downstream.
+    PyYAML takes a word for a date, a time or a number by its looks, then raises a bare
+    ValueError on 2026-13-45, an hour of 25 or ``0x_``, which ended every command that read
+    the vault. SCHEMA.md's contract is that near-dates surface as E005/W107 findings, so such
+    a value stays the string it was written as, and date validation catches a date downstream.
+    A value tagged by hand (``!!int no``) still raises: load under :data:`_LOAD_ERRORS`.
     """
 
 
-def _lenient_timestamp(loader, node):
-    try:
-        return yaml.SafeLoader.construct_yaml_timestamp(loader, node)
-    except (ValueError, OverflowError):
-        return loader.construct_scalar(node)
+#: Everything a load can raise: YAML's own error, what a constructor raises for a value tagged by hand
+#: (``!!int no``, ``!!bool maybe``, ``!!timestamp no``), and nesting too deep. Such a header is a broken one.
+_LOAD_ERRORS = (yaml.YAMLError, ValueError, LookupError, AttributeError, OverflowError, RecursionError)
 
 
-_SchemaLoader.add_constructor("tag:yaml.org,2002:timestamp", _lenient_timestamp)
+def _as_written(construct):
+    def constructor(loader, node):
+        try:
+            return construct(loader, node)
+        except (ValueError, OverflowError):
+            # Only a value YAML itself took for this kind: a hand-written tag stays an error.
+            if loader.resolve(yaml.ScalarNode, node.value, (True, False)) != node.tag:
+                raise
+            return loader.construct_scalar(node)
+    return constructor
+
+
+for _tag, _construct in (("int", yaml.SafeLoader.construct_yaml_int),
+                         ("timestamp", yaml.SafeLoader.construct_yaml_timestamp)):
+    _SchemaLoader.add_constructor(f"tag:yaml.org,2002:{_tag}", _as_written(_construct))
 
 # The memory homes (#200 §2) are types too: what a note is ABOUT, each with its own time semantics and
 # sections (HOMES). `decision` was already one. `knowledge`/`runbook` stay valid (no migration):
@@ -505,8 +517,9 @@ def parse_note(text: str) -> tuple[dict | None, str, str | None]:
         return {}, text, None
     try:
         fm = yaml.load(raw, Loader=_SchemaLoader)
-    except yaml.YAMLError as exc:
-        return None, text, f"YAML parse error: {exc}"
+    except _LOAD_ERRORS as exc:
+        what = exc if isinstance(exc, yaml.YAMLError) else f"a value can't be read ({type(exc).__name__}: {exc})"
+        return None, text, f"YAML parse error: {what}"
     if fm is None:
         fm = {}
     if not isinstance(fm, dict):

@@ -7,7 +7,7 @@ from pathlib import Path
 
 import yaml
 
-from .schema import _SchemaLoader, has_conflict_markers, split_fence
+from .schema import _LOAD_ERRORS, _SchemaLoader, has_conflict_markers, split_fence
 from .vault import Vault, is_vault_file, iter_markdown_files, note_tiers
 
 
@@ -40,9 +40,7 @@ def _assess(path: Path, effective_day: date, *, conventions: bool) -> tuple[str 
         return None, []
     try:
         fm = yaml.load(raw, Loader=_SchemaLoader) if raw is not None else None
-    # PyYAML's scalar constructors can raise built-in exceptions for malformed
-    # explicitly tagged values, e.g. !!int bogus, !!int '', and !!bool bogus.
-    except (yaml.YAMLError, ValueError, LookupError, OverflowError, RecursionError):
+    except _LOAD_ERRORS:
         fm = None
     if not isinstance(fm, dict):
         return None, ["invalid_frontmatter"]
