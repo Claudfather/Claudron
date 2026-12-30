@@ -792,9 +792,9 @@ vendor source; support for unobserved events is not promised by this snippet.
   person-typed `_personal/person/me.md` as ready-to-render markdown, within its
   120-token budget by whole lines, quoted line by line (so nothing in it can
   open or swallow a section wherever it is rendered), with a notice when the
-  budget cut it. `me` is `null` when the note is absent, unreviewed, conflicted,
-  archived or expired, or when `BOT_NAME` is set. A current note remains
-  eligible through its `expires` date.
+  budget cut it. `me` is `null` when the note is absent, unreadable, unreviewed,
+  conflicted, archived or expired, or when `BOT_NAME` is set. A current note
+  remains eligible through its `expires` date.
   The brief renders it under `## About me`. Person notes are never in
   `notes` or `unverified`, wherever one sits. Gate on
   `"memory-homes" in status --json → data.capabilities`.
@@ -821,7 +821,10 @@ vendor source; support for unobserved events is not promised by this snippet.
     `notes`. `conventions` is CONVENTIONS.md's body only while the file is
     reviewed (its own frontmatter says `maturity: verified` or `canonical`);
     when it is there but not reviewed, `conventions_unreviewed` is its
-    vault-relative path (else `null`).
+    vault-relative path (else `null`). When it is there but cannot be read (no
+    permission, or not UTF-8 text), `conventions_unreadable` is its
+    vault-relative path (else `null`), and the brief says in one line that it
+    is not shown.
     Project membership and relevance selection both apply lookup's default
     expiry and status exclusions before routing or accounting for notes.
     Ratified decisions remain eligible, subject to explicit expiry.
@@ -1033,7 +1036,8 @@ vendor source; support for unobserved events is not promised by this snippet.
   command itself, which needs no vault: an engine without it exits 2 (an unknown verb). With a
   vault at hand, `"contract" in status --json → data.capabilities` says the same.
 - `init --adopt` — additionally backfills missing `updated` from file mtime
-  (the one sanctioned mutation, at adoption time only).
+  (the one sanctioned mutation, at adoption time only). A note that cannot be
+  read is left as it is.
 
 ### Review worklist
 

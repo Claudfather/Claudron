@@ -894,10 +894,10 @@ def _opted_in_dirs(vault: Vault, t: float) -> tuple[list[str], str]:
     """The directories the committed SYNC.yaml opts in, and ``""``; or none and what is
     wrong with the file."""
     rel = (vault.shared / SYNC_FILE).relative_to(vault.root).as_posix()
-    out = run_git(vault.root, "show", f"HEAD:{rel}", timeout=t)
-    if out.returncode != 0:
-        return [], ""            # not committed (or no commit yet): nothing is opted in
     try:
+        out = run_git(vault.root, "show", f"HEAD:{rel}", timeout=t)
+        if out.returncode != 0:
+            return [], ""            # not committed (or no commit yet): nothing is opted in
         data = yaml.safe_load(out.stdout)
     except _LOAD_ERRORS:
         return [], f"{rel} is not YAML"

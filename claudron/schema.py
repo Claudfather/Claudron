@@ -39,6 +39,8 @@ class _SchemaLoader(yaml.SafeLoader):
             elif key.value == "aliases" and isinstance(value, yaml.SequenceNode):
                 found["aliases"] = [item.value if _is_a_word(item) else self.construct_object(item, deep=True)
                                     for item in value.value]
+            elif key.value == "aliases" and _is_a_word(value):
+                found["aliases"] = value.value
         return found
 
 

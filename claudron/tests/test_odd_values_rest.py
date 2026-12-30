@@ -9,7 +9,7 @@ import pytest
 
 from claudron.cli import main
 from claudron.sync import sync
-from claudron.tests.test_sync import _opt_in, synced_pair  # noqa: F401 — two clones of one made-up remote
+from claudron.tests.test_sync import _git, _opt_in, synced_pair  # noqa: F401 — two clones of one made-up remote
 from claudron.vault import IDENTITY_FILE, detect, identity_text, parse_frontmatter
 
 NO_SUCH_DAY = "since: 2026-13-45\n"
@@ -125,10 +125,106 @@ def test_a_format_too_long_to_print_reads_as_no_readable_one(vault_dir: Path, ca
     assert code == 1 and "D007" in said
 
 
-@pytest.mark.parametrize("text", ["claudron: 2\nsince: 2026-13-45\n", "claudron: 1\nadded: [\n",
-                                  "claudron: 0x" + "f" * 6000 + "\n"], ids=["no-such-day", "not-yaml", "too-long"])
-def test_doctor_writes_nothing_into_an_identity_file_it_cannot_read(vault_dir: Path, capsys, text: str):
-    (vault_dir / IDENTITY_FILE).write_text(text)
+@pytest.mark.parametrize("text", [b"claudron: 2\nsince: 2026-13-45\n", b"claudron: 1\nadded: [\n",
+                                  b"claudron: 0x" + b"f" * 6000 + b"\n", b"claudron: 2\nname: caf\xe9\n"],
+                         ids=["no-such-day", "not-yaml", "too-long", "not-utf-8"])
+def test_doctor_writes_nothing_into_an_identity_file_it_cannot_read(vault_dir: Path, capsys, text: bytes):
+    (vault_dir / IDENTITY_FILE).write_bytes(text)
     code, said = _run(vault_dir, capsys, "doctor", "--fix")
-    assert code == 1 and "D007" in said
-    assert (vault_dir / IDENTITY_FILE).read_text() == text
+    assert code == 1 and "D007" in said and "fix it by hand" in said
+    assert (vault_dir / IDENTITY_FILE).read_bytes() == text
+
+
+def test_status_goes_on_past_a_note_that_is_not_utf_8(vault_dir: Path, capsys):
+    (vault_dir / "_shared" / "decisions" / "odd.md").write_bytes(_note().encode() + b"caf\xe9\n")
+    for words in (["status"], ["status", "--json"]):
+        assert _run(vault_dir, capsys, *words)[0] == 0, words
+
+
+@pytest.mark.parametrize("why", ["shut", "not-utf-8"])
+def test_adopting_a_folder_passes_over_a_note_that_cannot_be_read(tmp_path: Path, capsys, why: str):
+    notes = tmp_path / "older" / "projects" / "made-up" / "decisions"
+    notes.mkdir(parents=True)  # a folder of older notes, not a vault yet
+    odd, data = notes / "a-odd.md", _note().encode() + (b"caf\xe9\n" if why == "not-utf-8" else b"")
+    odd.write_bytes(data)
+    (notes / "b-plain.md").write_text(_note("Plain Choice"))
+    odd.chmod(0o000 if why == "shut" else 0o644)
+    try:
+        if why == "shut" and os.access(odd, os.R_OK):
+            pytest.skip("this user reads every file")
+        code = main(["init", str(tmp_path / "older"), "--adopt"])
+        assert code == 0, capsys.readouterr()
+    finally:
+        odd.chmod(0o644)
+    assert odd.read_bytes() == data
+    assert "\nupdated: " in (notes / "b-plain.md").read_text()
+
+
+@pytest.mark.parametrize("why", ["shut", "not-utf-8"])
+def test_recall_and_status_go_on_without_conventions_that_cannot_be_read(vault_dir: Path, capsys, why: str):
+    conventions = vault_dir / "_shared" / "CONVENTIONS.md"
+    conventions.write_bytes(b"---\nmaturity: verified\n---\n\nHouse words.\n" + (b"caf\xe9\n" if why == "not-utf-8" else b""))
+    conventions.chmod(0o000 if why == "shut" else 0o644)
+    try:
+        if why == "shut" and os.access(conventions, os.R_OK):
+            pytest.skip("this user reads every file")
+        code, said = _run(vault_dir, capsys, "recall")
+        assert code == 0 and "House words" not in said
+        assert [line for line in said.splitlines() if "CONVENTIONS.md" in line] == [
+            "_(_shared/CONVENTIONS.md is not shown: it cannot be read.)_"]
+        code, said = _run(vault_dir, capsys, "recall", "--json")
+        assert code == 0 and '"conventions_unreadable": "_shared/CONVENTIONS.md"' in said
+        assert _run(vault_dir, capsys, "status")[0] == 0
+    finally:
+        conventions.chmod(0o644)
+
+
+def test_a_single_alias_reads_as_the_person_wrote_it(vault_dir: Path, capsys):
+    text = _note(more="aliases: Yes\n")
+    assert parse_frontmatter(text)[0]["aliases"] == "Yes"
+    (vault_dir / "_shared" / "decisions" / "odd.md").write_text(text)
+    code, said = _run(vault_dir, capsys, "subjects", "--json")
+    assert code == 0 and '"Yes"' in said
+
+
+def test_a_sync_file_that_is_not_utf_8_reads_as_a_broken_one(synced_pair):  # noqa: F811
+    clone, _ = synced_pair
+    (clone / "_shared" / "SYNC.yaml").write_bytes(b"paths: [crew]  # caf\xe9\n")
+    _git(clone, "add", "_shared/SYNC.yaml")
+    _git(clone, "commit", "-m", "opt in")
+    (clone / "crew").mkdir(exist_ok=True)
+    (clone / "crew" / "note.md").write_text(_note())
+    result = sync(detect(clone), pull=False, push=True)
+    assert "nothing opted in: _shared/SYNC.yaml is not YAML" in result.detail
+
+
+def test_doctor_fix_leaves_an_identity_file_nobody_may_open(vault_dir: Path, capsys):
+    ident = vault_dir / IDENTITY_FILE
+    ident.write_text("claudron: 1\n")
+    ident.chmod(0o000)
+    try:
+        if os.access(ident, os.R_OK):
+            pytest.skip("this user reads every file")
+        code, said = _run(vault_dir, capsys, "doctor", "--fix")
+        assert code == 1 and "D007" in said and "fix it by hand" in said
+    finally:
+        ident.chmod(0o644)
+    assert ident.read_text() == "claudron: 1\n"
+
+
+@pytest.mark.parametrize("why", ["shut", "not-utf-8"])
+def test_recall_goes_on_without_an_about_me_note_that_cannot_be_read(vault_dir: Path, capsys, monkeypatch, why: str):
+    monkeypatch.delenv("BOT_NAME", raising=False)  # a bot's session never gets the note
+    me = vault_dir / "_personal" / "person" / "me.md"
+    me.parent.mkdir(parents=True)
+    me.write_bytes(b"---\ntitle: Me\ntype: person\nmaturity: verified\ncreated: 2026-11-01\n---\n\nHouse words.\n"
+                   + (b"caf\xe9\n" if why == "not-utf-8" else b""))
+    me.chmod(0o000 if why == "shut" else 0o644)
+    try:
+        if why == "shut" and os.access(me, os.R_OK):
+            pytest.skip("this user reads every file")
+        code, said = _run(vault_dir, capsys, "recall")
+        assert code == 0 and "House words" not in said
+        assert "me.md" in _run(vault_dir, capsys, "validate")[1]
+    finally:
+        me.chmod(0o644)

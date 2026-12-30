@@ -660,7 +660,10 @@ def backfill_updated(root: Path) -> int:
     touched = 0
     for base, _tier in note_tiers(vault):
         for md in iter_markdown_files(base, vault.root):
-            text = md.read_text()
+            try:
+                text = md.read_text()
+            except (OSError, UnicodeError):
+                continue  # left as it is; `validate` names it
             fm, _, err = parse_note(text)
             if err is not None or not fm or "updated" in fm:
                 continue
@@ -845,7 +848,7 @@ def scan_quarantine(vault: Vault, paths: list[str] | None = None) -> list[str]:
         try:
             if is_vault_file(md, vault.root) and has_conflict_markers(md.read_text()):
                 hits.append(str(md.relative_to(vault.root)))
-        except OSError:
+        except (OSError, UnicodeError):
             continue
     return hits
 
@@ -854,7 +857,7 @@ def _is_stale(path: Path, today: date, default_ttl_days: int) -> bool:
     """Check if a doc is expired based on frontmatter or mtime."""
     try:
         text = path.read_text()
-    except OSError:
+    except (OSError, UnicodeError):
         return False
 
     fm = _quick_fm(text)
