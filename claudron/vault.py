@@ -19,6 +19,8 @@ from pathlib import Path, PurePosixPath
 import yaml
 
 from .schema import (
+    _LOAD_ERRORS,
+    _SchemaLoader,
     CONVENTIONS_TEMPLATE,
     NON_NOTE_FILES,
     PROJECTS_CLAUDE_TEMPLATE,
@@ -893,15 +895,16 @@ def parse_frontmatter(text: str) -> tuple[dict, str]:
 
     Returns ``({}, text)`` if no frontmatter present. The fence walk is
     :func:`schema.split_fence`; this stays the lenient vault-walk parser —
-    plain ``safe_load``, and anything unparseable (unclosed fence, YAML
-    error, non-mapping frontmatter) degrades to no-frontmatter.
+    a bare value that can't be built reads as written, and anything
+    unparseable (unclosed fence, a load error, non-mapping frontmatter)
+    degrades to no-frontmatter.
     """
     raw, body, _ = split_fence(text)
     if raw is None:
         return {}, text
     try:
-        fm = yaml.safe_load(raw) or {}
-    except yaml.YAMLError:
+        fm = yaml.load(raw, Loader=_SchemaLoader) or {}
+    except _LOAD_ERRORS:
         return {}, text
     if not isinstance(fm, dict):
         return {}, text
