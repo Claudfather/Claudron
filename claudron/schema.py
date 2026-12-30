@@ -30,6 +30,22 @@ class _SchemaLoader(yaml.SafeLoader):
     A value tagged by hand (``!!int no``) still raises: load under :data:`_LOAD_ERRORS`.
     """
 
+    def construct_mapping(self, node, deep=False):
+        found = super().construct_mapping(node, deep=deep)
+        # A title and each alias are what the person wrote: "Yes" and "2026" stay those words.
+        for key, value in node.value:
+            if key.value == "title" and _is_a_word(value):
+                found["title"] = value.value
+            elif key.value == "aliases" and isinstance(value, yaml.SequenceNode):
+                found["aliases"] = [item.value if _is_a_word(item) else self.construct_object(item, deep=True)
+                                    for item in value.value]
+        return found
+
+
+def _is_a_word(node) -> bool:
+    """One bare word that YAML reads as something, so not an empty value, a list or a map."""
+    return isinstance(node, yaml.ScalarNode) and node.tag != "tag:yaml.org,2002:null"
+
 
 #: Everything a load can raise: YAML's own error, what a constructor raises for a value tagged by hand
 #: (``!!int no``, ``!!bool maybe``, ``!!timestamp no``), and nesting too deep. Such a header is a broken one.
@@ -287,7 +303,7 @@ def claimed_names(mapping: dict) -> list[str]:
     """Lowercased title + aliases a note claims — the name set wikilink
     resolution and dedup both key on. One home (used by write-time dedup
     and validate's W104 collision check)."""
-    names = [mapping.get("title")] + list(mapping.get("aliases") or [])
+    names = [mapping.get("title"), *_as_str_list(mapping.get("aliases"))]
     return [str(n).lower() for n in names if n]
 
 

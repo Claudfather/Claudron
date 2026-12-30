@@ -58,7 +58,7 @@ def _subject(entry: dict, score: int | None = None, match_type: str | None = Non
              exact: bool | None = None) -> Subject:
     tags = _as_str_list(entry.get("tags"))
     return Subject(
-        title=entry.get("title", ""), path=entry.get("path", ""), type=entry.get("type", ""),
+        title=str(entry.get("title", "")), path=entry.get("path", ""), type=entry.get("type", ""),
         aliases=_as_str_list(entry.get("aliases")), sections=list(entry.get("sections") or []), tags=tags,
         maturity=entry.get("maturity", ""), trust=trust_class(entry.get("maturity", ""), entry.get("source_type", "")),
         updated=entry.get("updated", ""), source_type=entry.get("source_type", ""),

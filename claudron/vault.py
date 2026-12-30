@@ -866,6 +866,8 @@ def _is_stale(path: Path, today: date, default_ttl_days: int) -> bool:
     # Explicit expires field
     expires = fm.get("expires")
     if expires:
+        if isinstance(expires, datetime):  # a time of day counts by its day
+            expires = expires.date()
         if isinstance(expires, date):
             return today > expires
         try:
