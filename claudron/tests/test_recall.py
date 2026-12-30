@@ -527,6 +527,31 @@ def test_effective_day_shared_by_membership_and_lookup(empty_vault):
     assert recall(vault, query="pineapple", as_of=next_day)["notes"] == []
 
 
+@pytest.mark.parametrize("status,expires,visible", [
+    ("archived", "2026-02-03", False),
+    ("current", "2026-02-01", False),
+    ("current", "2026-02-02", True),
+])
+def test_personal_note_lifecycle(empty_vault, monkeypatch, status, expires, visible):
+    from datetime import date
+
+    from claudron.session import render_brief
+
+    monkeypatch.delenv("BOT_NAME", raising=False)
+    path = empty_vault / "_personal" / "person" / "me.md"
+    path.parent.mkdir(parents=True)
+    path.write_text(
+        "---\ntitle: Me\ntype: person\nmaturity: verified\n"
+        f"status: {status}\nexpires: {expires}\n---\n\nI prefer UTF-8.\n",
+        encoding="utf-8",
+    )
+    data = recall(detect(empty_vault), as_of=date(2026, 2, 2))
+    assert data["me"] == ("> I prefer UTF-8." if visible else None)
+    brief = render_brief(data)
+    assert ("## About me" in brief) is visible
+    assert ("I prefer UTF-8." in brief) is visible
+
+
 def test_personal_omission_preserves_live_bot_rule(empty_vault, monkeypatch):
     from claudron.vault import detect
 

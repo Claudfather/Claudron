@@ -17,7 +17,7 @@ import re
 from datetime import date
 from pathlib import Path
 
-from .knowledge import KnowledgeDoc, _is_doc_excluded, fenced_lines, lookup, walk_knowledge_tier
+from .knowledge import KnowledgeDoc, _is_doc_excluded, _is_excluded, fenced_lines, lookup, walk_knowledge_tier
 from .schema import MATURITY_VALUES, count_tokens, has_conflict_markers, is_reviewed, parse_note, vocab_value
 from .vault import PERSONAL_HUB, Vault, _is_identity_root, is_vault_file, read_vault_text
 
@@ -158,7 +158,7 @@ def recall(
             else:
                 conventions_unreviewed = str(conv_path.relative_to(vault.root))
 
-    me = _quoted_me(_about_me(vault)) if include_personal else None
+    me = _quoted_me(_about_me(vault, as_of=effective_day)) if include_personal else None
 
     notes: list[dict] = []
     unverified: list[dict] = []
@@ -250,8 +250,8 @@ ME_TOKEN_BUDGET = 120
 _ATX_HEADING = re.compile(r"^ {0,3}(#{1,6})(?:[ \t]+(.*?))?(?:[ \t]+#+)?[ \t]*$")
 
 
-def _about_me(vault: Vault) -> str | None:
-    """The body of ``_personal/person/me.md``, or ``None``: absent, conflicted, unreviewed, or a bot's session.
+def _about_me(vault: Vault, *, as_of: date) -> str | None:
+    """The operator's reviewed about-me note, subject to lookup's status and expiry rules.
 
     Always loaded like CONVENTIONS.md, so it gets the same quarantine. Only a REVIEWED note (verified
     or canonical) speaks for the operator: a draft or an unrated note never does. And it is the
@@ -268,6 +268,8 @@ def _about_me(vault: Vault) -> str | None:
         return None
     fm, body, _ = parse_note(text)
     if fm is None or fm.get("type") != "person" or not is_reviewed(fm.get("maturity")):
+        return None
+    if _is_excluded(fm, as_of=as_of):
         return None
     out: list[str] = []
     pending: str | None = None  # a section heading, kept only once something follows it
