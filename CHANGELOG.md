@@ -10,6 +10,7 @@
 
 ### Added
 
+- `claudron page --project <name>` prints one project's decisions as a page of Markdown: each with its title, date, what was decided and why, and the replaced ones under their own heading with what replaced them. Archived decisions, and unreviewed ones from a session or a web page, are left out, and the last line says how many notes were left out and why. It reads only that project's notes and writes no file. `--since` and `--json` work as on other reads. Capability: `page`.
 - `subjects --since` lists the notes created in a window, newest first, each with its created date: `--since 30d`, or a date such as `--since 2026-12-01`. `subjects --type decision --since 30d` lists the decision notes written lately. A decision added to an older note is not in it. It shows only what somebody captured, under the day the note was created. Without `--since`, nothing changes. Gate on `subjects-since`.
 
 ### Fixed

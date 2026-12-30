@@ -579,7 +579,7 @@ vendor source; support for unobserved events is not promised by this snippet.
 | Group | Commands |
 |---|---|
 | vault | `init`, `status`, `validate`, `doctor`, `index` |
-| notes | `new`, `lookup`, `related`, `links`, `graph` |
+| notes | `new`, `lookup`, `related`, `links`, `graph`, `page` |
 | session | `recall`, `capture`, `sync`, `hooks` *(E2)* |
 | fleet | `fleet add`, `fleet list` |
 | integration | `plug`, `unplug`, `config`, `contract` |
@@ -839,6 +839,36 @@ vendor source; support for unobserved events is not promised by this snippet.
   - Gate on `"trust-aware-reads" in status --json → data.capabilities`. On an
     engine without it, `lookup` returns drafts ranked by score alone and
     `recall` has no `unverified` key, so a consumer splits drafts out itself.
+- `page --project P [--type decision] [--since WHEN]` — one project's decisions
+  as a page of Markdown, for a person to read or hand on. It reads the notes
+  under `projects/P/` and no other note, does not use or refresh the cached
+  index, and writes no file. The page names its project at the top. The current
+  decisions stand first, newest `created` first (by title within a day; one
+  without a readable date last), then `## Replaced`: a decision with `status:
+  superseded` or a `superseded_by`, or one that another decision on the page
+  lists in `supersedes`, each with the title of what replaced it. A replacement
+  that is not on the page is not named. A draft (by `status` or `maturity`)
+  stays and says `draft`; a current decision past its `expires` date stays and
+  says since when. Each shows its `description` as a summary, its `## Decision`
+  section (without one, the start of its text) and, beside that section, its
+  `## Rationale` or else `## Context`. Each of these is cut at 600 characters,
+  with a line naming the note's file. A page holds 40 decisions. Left out and
+  counted on the last line: archived decisions; unreviewed ones from a session
+  or a web page, which default reads withhold; notes of the project that have a
+  merge conflict or cannot be read, whatever their type; with `--since`,
+  decisions with no readable `created`; and those over 40. A note's text is
+  quoted, its Markdown marks escaped and its control characters dropped, so it
+  starts no heading, fence, link or table of its own; a bare web address still
+  reads as one. `WHEN` is as for `subjects --since`. No `--project`, or a
+  `--since` in another form, exits 2; an unknown project, or no decision to
+  show, says so on stderr, prints no page and exits 0. `--json` `data` is
+  `{project, known_project, type, since, current, replaced, left_out}`; each
+  decision is `{title, path, date, draft, expired_since, replaced_by, summary,
+  has_decision_section, decision, why, cut}`, its text cut the same way but not
+  escaped. `replaced_by` is `""` for a replacement that is not on the page and
+  `null` when no note names one. `left_out` is `{archived, external, conflict,
+  unreadable, undated, over_cap}`. Gate on `"page" in status --json →
+  data.capabilities`.
 - `subjects [--type T] [--project P] [--since WHEN]` — the **derived subject registry** (#200 §4): every live
   note (not archived or superseded) that facts can be filed under, by title.
   There is no stored registry; a subject exists because its note does. `--json`
