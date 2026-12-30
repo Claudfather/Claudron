@@ -25,6 +25,7 @@ from .schema import (
     LOOKUP_EXCLUDED,
     RELATIONS,
     _as_str_list,
+    claimed_names,
     content_fingerprint,
     has_conflict_markers,
     is_person_note,
@@ -96,6 +97,10 @@ W_BODY_EXTRA = 5  # per additional body match, capped
 W_BODY_EXTRA_CAP = 25
 
 TIER_A_THRESHOLD = 50  # if best Tier A score < this, fall back to Tier B
+
+# Shared/fleet relevance for recall and the reviewed priority in name lookups.
+# Independent of the Tier B escalation trigger above.
+RECALL_ABSTENTION_FLOOR = 50
 
 SCORE_CAP = 200
 
@@ -624,11 +629,11 @@ def lookup(
 ) -> list[KnowledgeResult]:
     """Search vault knowledge. Returns ranked results.
 
-    Trust-aware (#200 §1, #247): a reviewed note (verified or canonical) ranks
-    above every other note, whatever the score. Below those, score orders the
-    unrated notes and the authored drafts together, an unrated note first at
-    equal score. An ``external`` draft (from the web or a session transcript) is
-    left out unless ``include_external``, and an included one ranks last.
+    Reviewed matches rank first, except that a match below the recall floor
+    yields to an authored note named by its exact title or alias. Within each
+    group, score orders unrated notes and authored drafts together, an unrated
+    note first at equal score. An ``external`` draft (from the web or a session
+    transcript) is left out unless ``include_external``, and an included one ranks last.
 
     ``tier_b=False`` restricts to the frontmatter index — no full-text
     body scan. Hot-path callers (recall at every SessionStart) use it for
@@ -663,10 +668,16 @@ def lookup(
 
     weights = _weights(query, entries)
     candidates = []
+    name = query.strip().lower()
+    exact_paths = set()
     for entry in entries:
         score, match_type = _score_index_entry(query, entry, weights)
         if score > 0:
-            key = _rank_key(entry["maturity"], entry["source_type"], score, entry["tier"], entry["path"])
+            # Fuzzy titles can score as highly as an exact name. Keep the
+            # indexed name match through live trust checks and the final sort.
+            if name in claimed_names(entry):
+                exact_paths.add(entry["path"])
+            key = _rank_key(entry["maturity"], entry["source_type"], score, entry["tier"], entry["path"], exact_paths)
             candidates.append((key, entry, score, match_type))
     candidates.sort(key=lambda row: row[0])
     rank_changed = False
@@ -688,7 +699,7 @@ def lookup(
             continue
         # A live demotion invalidates the cached order. Keep looking for
         # reviewed notes even if enough lower-trust hits have been opened.
-        if key != _rank_key(doc.maturity, doc.source_type, score, doc.tier, entry["path"]):
+        if key != _rank_key(doc.maturity, doc.source_type, score, doc.tier, entry["path"], exact_paths):
             rank_changed = True
         best_a_score = max(best_a_score, score)
         results.append(KnowledgeResult(doc=doc, score=score, match_type=match_type))
@@ -714,23 +725,27 @@ def lookup(
                     results.append(result)
                     result_by_path[doc.source_path] = result
 
-    # ── Sort: score desc, then tier priority (_tier_rank is the single home,
-    # shared with wikilink ambiguity resolution) ──
+    # Apply the same ranking to live matches, including any Tier B scores.
     if not include_external:  # Tier B parsed every note; drop its external drafts too
         results = [r for r in results if r.doc.trust != "external"]
 
     results.sort(key=lambda r: _rank_key(
         r.doc.maturity, r.doc.source_type, r.score, r.doc.tier,
-        str(r.doc.source_path.relative_to(vault.root)),
+        str(r.doc.source_path.relative_to(vault.root)), exact_paths,
     ))
     return results[:limit]
 
 
-def _rank_key(maturity: str, source_type: str, score: int, tier: str, path: str) -> tuple:
-    """Same trust-first ordering before and after live eligibility checks (#247)."""
+def _rank_key(maturity: str, source_type: str, score: int, tier: str, path: str, exact_paths: set[str]) -> tuple:
+    """Relevant reviewed, exact authored, weak reviewed, other authored, external."""
     trust = trust_class(maturity, source_type)
     level = ladder_index(maturity)
-    group = 0 if level > 0 else 2 if trust == "external" else 1
+    if level > 0:
+        group = 0 if score >= RECALL_ABSTENTION_FLOOR else 2
+    elif trust == "external":
+        group = 4
+    else:
+        group = 1 if path in exact_paths else 3
     return group, -score, trust != "trusted", -level, _tier_rank(tier), path
 
 

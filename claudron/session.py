@@ -17,7 +17,9 @@ import re
 from datetime import date
 from pathlib import Path
 
-from .knowledge import KnowledgeDoc, _is_doc_excluded, _is_excluded, fenced_lines, lookup, walk_knowledge_tier
+from .knowledge import (
+    RECALL_ABSTENTION_FLOOR, KnowledgeDoc, _is_doc_excluded, _is_excluded, fenced_lines, lookup, walk_knowledge_tier,
+)
 from .schema import MATURITY_VALUES, count_tokens, has_conflict_markers, is_reviewed, parse_note, vocab_value
 from .vault import PERSONAL_HUB, Vault, _is_identity_root, is_vault_file, read_vault_text
 
@@ -38,14 +40,8 @@ BRIEF_DISCOVERY_HINT = (
     "query more: `claudron lookup <terms>` · capture: `claudron capture --stdin`"
 )
 
-# The abstention floor: a shared/fleet match below this injects nothing
-# (02_session-loop.md deliverable 1). Session policy, deliberately NOT
-# knowledge.TIER_A_THRESHOLD — that is a tier-escalation trigger that
-# retires with E4's ranking rework; this is a product relevance floor E4
-# must re-calibrate consciously against its new score scale. At today's
-# scale it excludes filename-only (30) and body-only (20) matches.
-RECALL_ABSTENTION_FLOOR = 50
-
+# Markdown thematic breaks repeat one marker at least three times.
+_THEMATIC_BREAK = re.compile(r"([-*_])(?:[ \t]*\1){2,}")
 _SUMMARY_CHARS = 140
 #: The end of a summary cut to fit, so a cut line never passes for the whole one (#172).
 SUMMARY_CUT_MARK = "\u2026"
@@ -81,7 +77,7 @@ def _summary_line(body: str) -> str:
     if "## Addendum — " in body:
         from .knowledge import section_headings
 
-        end = len(lines)
+        end = body_end = len(lines)
         for start, name in reversed(section_headings(lines)):
             # An update can start with its own Markdown headings. History is
             # reserved for superseded facts and must never supply an update.
@@ -94,9 +90,12 @@ def _summary_line(body: str) -> str:
             fenced = fenced_lines(section)
             for n, line in enumerate(section):
                 line = line.strip()
-                if n not in fenced and line and not line.startswith("#"):
-                    return line
-            end = start
+                if n in fenced or not line or line.startswith("#") or _THEMATIC_BREAK.fullmatch(line):
+                    continue
+                return line
+            end = body_end = start
+        # The body fallback must not pick up a divider from a skipped update.
+        lines = lines[:body_end]
     return next((line.strip() for line in lines if line.strip() and not line.lstrip().startswith("#")), "")
 
 

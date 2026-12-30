@@ -134,7 +134,7 @@ def test_rendered_sources_and_cost(reference_vault, monkeypatch):
     assert clipped.briefs["negative"].empty == 1
 
 
-@pytest.mark.parametrize("phase", ["initial", "corrected"])
+@pytest.mark.parametrize("phase", ["initial", "corrected", "divider"])
 def test_poster_decision(empty_vault, phase):
     """Scripted two-field decision, using the last explicit pair or a template."""
     def score(text, expected):
@@ -153,8 +153,9 @@ def test_poster_decision(empty_vault, phase):
     original = session.render_brief(session.recall(vault, project="mallow"))
     target = ("6", "amber")
     assert score(original, target) == 2
-    if phase == "corrected":
-        assert append_addendum(vault, note, "Correction: copies=4 stock=violet.",
+    if phase != "initial":
+        prefix = "---\n\n## Revision\n\n" if phase == "divider" else ""
+        assert append_addendum(vault, note, prefix + "Correction: copies=4 stock=violet.",
                                asserted_by="user", no_commit=True).written
         target = ("4", "violet")
 
@@ -163,6 +164,4 @@ def test_poster_decision(empty_vault, phase):
           f"({len(brief.encode('utf-8'))} bytes, {count_tokens(brief)} estimated tokens)")
     assert score("", target) == 0
     assert score(note.read_text(), target) == 2
-    if phase == "corrected" and brief == original:
-        pytest.xfail("#176: first-line summary still serves the obsolete pair after a correction")
     assert score(brief, target) == 2
