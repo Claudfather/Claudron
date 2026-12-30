@@ -636,6 +636,8 @@ def validate_note(
         note_type = None  # type-dependent checks can't run
 
     status = fm.get("status")
+    if isinstance(status, (list, dict, set)):  # no word at all: a status outside the vocabulary
+        status = str(status)
     if note_type and status:
         vocab = STATUS_VOCAB[note_type]
         if status in vocab["legacy"]:

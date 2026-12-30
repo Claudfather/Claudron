@@ -95,3 +95,13 @@ def test_no_such_day_in_the_sync_file_reads_as_a_broken_one(synced_pair):  # noq
     (clone / "crew" / "note.md").write_text(_note())
     result = sync(detect(clone), pull=False, push=True)
     assert "nothing opted in: _shared/SYNC.yaml is not YAML" in result.detail
+
+
+@pytest.mark.parametrize("status", ["[a, b]", "{a: 1}"])
+def test_a_status_that_is_no_word_ends_no_command_and_validate_names_the_note(vault_dir: Path, capsys, status: str):
+    (vault_dir / "_shared" / "decisions" / "odd.md").write_text(_note(status=status))
+    for words in (["status"], ["subjects"], ["resolve", "--name", "Odd Choice"], ["doctor"],
+                  ["capture", "--type", "decision", "--title", "Odd Choice", "--body", "Made up.", "--no-commit"]):
+        assert _run(vault_dir, capsys, *words)[0] in (0, 1), words
+    code, said = _run(vault_dir, capsys, "validate", "--strict")
+    assert code == 1 and "odd.md" in said and "is not valid for type" in said

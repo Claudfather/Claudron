@@ -274,7 +274,7 @@ def find_duplicate(
     slug = slugify(title)
     fingerprint = content_fingerprint(body)
     for entry in entries:
-        if entry.get("status", "") in DEDUP_EXEMPT:
+        if str(entry.get("status", "")) in DEDUP_EXEMPT:
             continue
         by_alias = False
         if wanted == str(entry.get("title", "")).lower():

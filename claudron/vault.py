@@ -876,7 +876,7 @@ def _is_stale(path: Path, today: date, default_ttl_days: int) -> bool:
             pass
 
     # Status-based: terminal statuses aren't "stale", they're done
-    if fm.get("status", "") in STALENESS_DONE:
+    if str(fm.get("status", "")) in STALENESS_DONE:
         return False
 
     # Fall back to updated/created date + TTL
