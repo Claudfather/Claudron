@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from claudron import CAPABILITIES
+from claudron import CAPABILITIES, cli
 from claudron.cli import main
 
 FORMS = "--since takes a number of days such as 30d, or a date such as 2026-12-01\n"
@@ -22,8 +22,19 @@ ENTRY_KEYS = {"title", "path", "type", "aliases", "sections", "tags", "maturity"
               "relations", "tier", "updated", "score", "match_type", "exact"}
 
 
+@pytest.fixture(autouse=True)
+def _one_day(monkeypatch):
+    """Hold today still for the notes and the command, so a day that changes in the middle changes nothing."""
+    class Still(date):
+        @classmethod
+        def today(cls):
+            return cls(2026, 6, 15)
+
+    monkeypatch.setattr(cli, "date", Still)
+
+
 def _day(back: int) -> str:
-    return (date.today() - timedelta(days=back)).isoformat()
+    return (cli.date.today() - timedelta(days=back)).isoformat()
 
 
 def _note(vault: Path, name: str, title: str, created: str | None, *, folder: str = "_shared/decisions",

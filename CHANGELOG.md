@@ -10,7 +10,7 @@
 
 ### Added
 
-- `subjects --since` lists the notes created in a window, newest first, each with its created date: `--since 30d`, or a date such as `--since 2026-12-01`. `subjects --type decision --since 30d` says what was decided lately. It shows only what somebody captured, under the day the note was created. Without `--since`, nothing changes. Gate on `subjects-since`.
+- `subjects --since` lists the notes created in a window, newest first, each with its created date: `--since 30d`, or a date such as `--since 2026-12-01`. `subjects --type decision --since 30d` lists the decision notes written lately. A decision added to an older note is not in it. It shows only what somebody captured, under the day the note was created. Without `--since`, nothing changes. Gate on `subjects-since`.
 
 ### Fixed
 
