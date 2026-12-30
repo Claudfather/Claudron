@@ -64,7 +64,7 @@ One shape, every command:
   `engine_version`** (below); `index --navigation` → the navigation result
   (§Command-specific contracts); `lookup` →
   `{query, results}`, each result `{title, score, match_type, tier, path, tags,
-  maturity, trust, trusted}` (§Trust-aware reads); `related` →
+  maturity, trust, trusted}` plus `summary` only with `--select` (see below). `related` →
   `{note, related: [{path, title, tier, direction, hops, relations, in_text}]}`
   (`direction` ∈ `out`/`in`/`both` for a direct neighbor, else `N-hop`);
   `links` → `{broken: [{src, target}], orphans: [path]}` (both keys always
@@ -579,7 +579,8 @@ vendor source; support for unobserved events is not promised by this snippet.
   the one normative statement, and a doc-parity test pins it to the resolver.
 - Capture and new select one placement with `--project NAME` or
   `--fleet NAME`. Lookup accepts both to select full-text fallback buckets.
-  The Tier A index still searches across the vault's eligible indexed tiers.
+  Ordinary lookup still searches across eligible indexed tiers. With
+  `--choices` or `--select`, both tiers use the scope below.
 
 ## Command groups (`--help` taxonomy)
 
@@ -809,6 +810,22 @@ vendor source; support for unobserved events is not promised by this snippet.
   derivation: `--owner` → `git config user.name` → `$USER`. Slug collision
   errors (never silently overwrites); `--force` overrides. `--edit` without
   `$EDITOR` still writes the note and errors on stderr.
+- **Explicit source selection.** Gate on `"lookup-choices" in data.capabilities`.
+  `lookup --choices QUERY` searches shared notes plus only the tiers named
+  by `--project` and `--fleet`. Pass the caller's allowed scope explicitly.
+  Both indexed and full-text matches follow this rule. The normal ranked
+  window (`--limit`, default 5) is filtered to reviewed notes with status
+  `current`, `active` or `ratified`. Fewer than five choices can remain.
+  Larger limits repeat that search from the beginning. Neither mode allows
+  a nonpositive limit or any `--include-*` option (exit 2).
+
+  `lookup --select PATH QUERY` repeats the choices search. Use the same vault,
+  scope, limit and query. The exact vault-relative `path` must still occur in
+  that window. A match adds recall's current `summary` to that single result.
+  Missing, removed or ineligible paths yield an empty result (exit 0, empty
+  plain stdout or JSON `data.results: []`). The note may change between
+  commands. Check its title and summary before using the preview.
+  Neither mode changes automatic recall.
 - `lookup` / `recall` — **trust-aware reads** (#200 §1). Each note has a read
   class, `trust` ∈ `{trusted, draft, external}` (SCHEMA.md §Reads: maturity ×
   origin); `trusted` is its boolean.

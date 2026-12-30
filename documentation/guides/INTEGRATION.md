@@ -300,6 +300,28 @@ claudron lookup --json "connection pooling"
 
 ---
 
+## Pick a source when recall is inconclusive
+
+When `"lookup-choices" in data.capabilities`, request a list only when needed.
+For example, two couriers' desks might have the same note title.
+
+```bash
+question="When can I leave a parcel at the west desk?"
+claudron lookup --choices "$question"
+claudron lookup --choices --limit 10 "$question"
+claudron lookup --select "_shared/knowledge/west-desk.md" --limit 10 "$question"
+```
+
+The first command searches shared notes. To include an allowed project or
+fleet, pass the same `--project` or `--fleet` on each call. Use the second
+command if needed, then copy a path from the list you saw and keep that
+limit. For integrations use `--json` and select by `path` from `data.results`.
+If the choices are ambiguous, ask for clarification or stop. Check the
+preview against the question. A valid path can still be the wrong desk.
+If the path is no longer available, repeat the search before choosing again.
+
+---
+
 ## Write after you learn
 
 Create and update notes through the engine's write doors.

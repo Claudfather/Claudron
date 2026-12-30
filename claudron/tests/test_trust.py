@@ -256,6 +256,73 @@ def test_lookup_json_carries_maturity_and_trust(vault, capsys):
     assert all(r["trusted"] == (r["trust"] == "trusted") for r in results)
 
 
+def test_lookup_choices_require_a_current_result_path_in_the_requested_window(vault, capsys):
+    for i in range(6):
+        _note(vault.root, f"gate-{i}", "Station gate", maturity="verified", tags=(f"zone-{i}",),
+              body=f"Old entrance {i}.\n\n## Addendum — 2026-03-14\n\n---\n\nUse platform {i}.")
+    argv = ["lookup", "--vault", str(vault.root), "station gate"]
+    path = "_shared/knowledge/gate-5.md"
+    assert main([*argv, "--choices", "--json"]) == 0
+    choices = json.loads(capsys.readouterr().out)["data"]["results"]
+    assert len(choices) == 5 and all("summary" not in item for item in choices)
+    assert main([*argv, "--select", path]) == 0
+    assert capsys.readouterr().out == ""
+    argv += ["--limit", "10"]
+    assert main([*argv, "--choices"]) == 0
+    out = capsys.readouterr().out
+    assert path in out and "zone-5" in out and "platform" not in out
+    assert main([*argv, "--select", path, "--json"]) == 0
+    result, = json.loads(capsys.readouterr().out)["data"]["results"]
+    assert result["path"] == path and result["summary"] == "Use platform 5."
+    for wrong in ("Station gate", "_shared/knowledge/verified.md", ""):
+        assert main([*argv, "--select", wrong, "--json"]) == 0
+        assert json.loads(capsys.readouterr().out)["data"]["results"] == []
+
+
+@pytest.mark.parametrize("change", [
+    "status: stale", "status: superseded", "status: archived", "expires: 2000-01-01",
+    "maturity: draft", "maturity: contested", "maturity: draft\nsource_type: session",
+])
+def test_lookup_rechecks_a_choice_after_review_or_lifecycle_changes(vault, capsys, change):
+    argv = ["lookup", "--vault", str(vault.root), "rate limits", "--json"]
+    path = "_shared/knowledge/verified.md"
+    assert main([*argv, "--choices"]) == 0
+    assert [r["path"] for r in json.loads(capsys.readouterr().out)["data"]["results"]] == [path]
+    note = vault.root / path
+    before = "maturity: verified" if change.startswith("maturity") else "status: current"
+    note.write_text(note.read_text().replace(before, change))
+    for flags in (["--choices"], ["--select", path]):
+        assert main([*argv, *flags]) == 0
+        assert json.loads(capsys.readouterr().out)["data"]["results"] == []
+
+
+def test_lookup_choices_scope_both_search_tiers_and_never_substitute_another_source(vault, capsys):
+    note = vault.root / "_shared/knowledge/verified.md"
+    for name in ("north", "south"):
+        other = vault.root / "projects" / name / "desk.md"
+        other.parent.mkdir()
+        other.write_text(note.read_text().replace("Rate limits reset hourly.", f"Visit the {name} kiosk."))
+    argv = ["lookup", "--vault", str(vault.root), "--project", "north"]
+    south = "projects/south/desk.md"
+    for query in ("rate limits", "kiosk"):
+        assert main([*argv, "--choices", query]) == 0
+        out = capsys.readouterr().out
+        assert "projects/north/desk.md" in out and south not in out
+        assert main([*argv, "--select", south, query]) == 0
+        assert capsys.readouterr().out == ""
+    assert main([*argv, "--select", "projects/north/desk.md", "rate limits"]) == 0
+    out = capsys.readouterr().out
+    assert "Visit the north kiosk." in out and "south" not in out and "reset hourly" not in out
+
+
+@pytest.mark.parametrize("extra", [
+    ["--include-external"], ["--include-archived"], ["--include-expired"], ["--limit", "-1"],
+])
+def test_lookup_choices_reject_incompatible_options(vault, capsys, extra):
+    assert main(["lookup", "--vault", str(vault.root), "limits", "--choices", *extra]) == 2
+    assert not capsys.readouterr().out
+
+
 def test_lookup_text_labels_drafts(vault, capsys):
     main(["--vault", str(vault.root), "lookup", "rate", "limits", "--limit", "10", "--include-external"])
     out = capsys.readouterr().out
@@ -271,7 +338,8 @@ def test_capture_accepts_the_session_source_type(vault, capsys):
 
 def test_the_engine_declares_the_capability(capsys, vault):
     main(["--vault", str(vault.root), "status", "--json"])
-    assert "trust-aware-reads" in json.loads(capsys.readouterr().out)["data"]["capabilities"]
+    capabilities = json.loads(capsys.readouterr().out)["data"]["capabilities"]
+    assert {"trust-aware-reads", "lookup-choices"} <= set(capabilities)
 
 
 def test_an_unverified_title_cannot_open_a_section_of_its_own(tmp_path):

@@ -60,6 +60,7 @@ CAPABILITIES: tuple[str, ...] = (
     "recall-snapshot",  # recall --at: a receipt for a committed snapshot
     "subjects-since",  # subjects --since: the notes created in a window, newest first, with the day
     "page",          # page: one project's decisions as a page of Markdown, writing nothing
+    "lookup-choices",  # lookup --choices / --select PATH: scoped reviewed source previews
 )
 
 from .vault import Vault, detect
