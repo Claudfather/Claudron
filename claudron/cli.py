@@ -1922,9 +1922,9 @@ def main(argv=None) -> int:
     )
     p_page = sub.add_parser(
         "page", help="Print one project's decisions as a page of Markdown",
-        description="Print one project's decisions as a page of Markdown: each with its title, date, what was "
-                    "decided and why, the replaced ones under their own heading. Reads only the notes of that "
-                    "project's folder and writes nothing.",
+        description="Print one project's decisions as a page of Markdown: each with its title and date, what was "
+                    "decided and, where the note says, why. The replaced ones stand under their own heading. Reads "
+                    "only the notes of that project's folder and writes nothing.",
         parents=[vault_parent, json_parent],
     )
     p_page.add_argument("--project", help="The project whose decisions the page holds (required)")
