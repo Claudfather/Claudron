@@ -157,7 +157,13 @@ An explicit address (rows 1–2) starts discovery at that path and can bind the
 nearest marked ancestor. An unmarked legacy vault with a `_shared/` or
 `shared/` hub binds at the explicit path itself, so it can be migrated with
 `doctor --fix`. If discovery from the winning source finds no vault, the
-command exits **3** with a diagnostic on stderr. `init PATH`, `plug VAULT_PATH`,
+command exits **3** with a diagnostic on stderr. The diagnostic names
+`doctor --vault PATH --fix` when the working directory or a folder above it
+holds a `_shared/`, or a `shared/` with at least one Markdown file whose header
+names a known `type`; otherwise it says how to create or name a vault. The
+search of a `shared/` lists at most 2,000 files and folders, opens at most 100
+Markdown files, reads the first 8 KiB of each and follows no link.
+`init PATH`, `plug VAULT_PATH`,
 and `validate PATH` use their positional targets. Snapshot recall uses the
 exact explicit Git root and the selected commit's identity.
 
