@@ -51,7 +51,7 @@ from .hooks import (SNIPPET_EVENTS, default_settings_path, parse_hook_command, r
                     settings_snippet)
 from .knowledge import index_divergence
 from .locking import vault_write_lock
-from .schema import Finding, validate_path
+from .schema import _LOAD_ERRORS, Finding, validate_path
 from .structure import StructureError, check_structure, fix_structure, is_fixable
 from .vault import (CREDENTIAL_IGNORE_RULES, F9_IGNORE_RULES, IDENTITY_FILE, VAULT_FORMAT, Vault,
                     _ensure_gitignore, detect, parse_frontmatter,
@@ -220,7 +220,7 @@ def _read_identity(vault: Vault) -> dict | None:
         return None
     try:
         data = yaml.safe_load(path.read_text())
-    except (OSError, yaml.YAMLError):
+    except (OSError, *_LOAD_ERRORS):
         return {}
     return data if isinstance(data, dict) else {}
 
@@ -230,7 +230,8 @@ def vault_format(vault: Vault) -> int:
     when it has none (or it cannot be read as an int)."""
     ident = _read_identity(vault)
     fmt = (ident or {}).get("claudron")
-    return fmt if isinstance(fmt, int) and not isinstance(fmt, bool) else 0
+    # A number too long to print (thousands of digits) is no format either.
+    return fmt if isinstance(fmt, int) and not isinstance(fmt, bool) and fmt.bit_length() < 64 else 0
 
 
 def _record_format(vault: Vault, fmt: int) -> Path | None:
@@ -239,7 +240,13 @@ def _record_format(vault: Vault, fmt: int) -> Path | None:
     path = vault.root / IDENTITY_FILE
     if not path.is_file() or vault_format(vault) >= fmt:
         return None
-    text = path.read_text()
+    ident = _read_identity(vault)
+    try:
+        text = path.read_text()
+    except (OSError, UnicodeError):
+        return None  # shut, or not UTF-8: unreadable too (D007)
+    if text.strip() and (ident == {} or ("claudron" in ident and not vault_format(vault))):
+        return None  # unreadable (D007): nothing is written into it
     new, n = re.subn(r"(?m)^claudron:[ \t]*\S*[ \t]*$", f"claudron: {fmt}", text, count=1)
     if n == 0:
         new = text + ("" if text.endswith("\n") else "\n") + f"claudron: {fmt}\n"

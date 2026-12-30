@@ -58,7 +58,7 @@ def _subject(entry: dict, score: int | None = None, match_type: str | None = Non
              exact: bool | None = None) -> Subject:
     tags = _as_str_list(entry.get("tags"))
     return Subject(
-        title=entry.get("title", ""), path=entry.get("path", ""), type=entry.get("type", ""),
+        title=str(entry.get("title", "")), path=entry.get("path", ""), type=entry.get("type", ""),
         aliases=_as_str_list(entry.get("aliases")), sections=list(entry.get("sections") or []), tags=tags,
         maturity=entry.get("maturity", ""), trust=trust_class(entry.get("maturity", ""), entry.get("source_type", "")),
         updated=entry.get("updated", ""), source_type=entry.get("source_type", ""),
@@ -72,7 +72,7 @@ def _live(entries: list[dict], note_type: str | None, project: str | None = None
           kind: str | None = None) -> list[dict]:
     """Index entries a fact could still be filed under: not archived or superseded, of the type
     (a memory home is a type), of the ``kind``, and (with ``project``) in the project tier asked."""
-    return [e for e in entries if e.get("status") not in LOOKUP_EXCLUDED
+    return [e for e in entries if str(e.get("status")) not in LOOKUP_EXCLUDED
             and (note_type is None or e.get("type") == note_type)
             and (kind is None or slugify(str(e.get("kind", ""))) == slugify(kind))
             and (project is None or e.get("tier") == f"project:{project}")]

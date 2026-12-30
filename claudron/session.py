@@ -162,14 +162,19 @@ def recall(
     effective_day = as_of or date.today()
     conventions = None
     conventions_unreviewed = None
+    conventions_unreadable = None
     conv_path = vault.shared / "CONVENTIONS.md"
     if is_vault_file(conv_path, vault.root):
-        text = read_vault_text(conv_path, vault.root)
+        try:
+            text = read_vault_text(conv_path, vault.root)
+        except (OSError, UnicodeError):
+            text = None  # the brief goes on without it, and says so
+            conventions_unreadable = str(conv_path.relative_to(vault.root))
         # Quarantine applies here too: CONVENTIONS.md is outside the tier
         # walker (always loaded, not retrieved), so the parse-time guard never
         # sees it — without this check a conflicted CONVENTIONS.md would
         # put raw markers into every session brief.
-        if not has_conflict_markers(text):
+        if text is not None and not has_conflict_markers(text):
             fm, body, _ = parse_note(text)
             # Context every session is handed is what a person reviewed: the
             # file says so in its own frontmatter, like any note.
@@ -254,6 +259,7 @@ def recall(
         "query": query,
         "conventions": conventions,
         "conventions_unreviewed": conventions_unreviewed,
+        "conventions_unreadable": conventions_unreadable,
         "me": me,
         "notes": notes,
         "unverified": unverified[:UNVERIFIED_LIMIT],
@@ -283,7 +289,10 @@ def _about_me(vault: Vault, *, as_of: date) -> str | None:
     path = vault.root / ME_NOTE
     if not is_vault_file(path, vault.root):
         return None
-    text = read_vault_text(path, vault.root)
+    try:
+        text = read_vault_text(path, vault.root)
+    except (OSError, UnicodeError):
+        return None  # left out of the brief; `validate` names it
     if has_conflict_markers(text):
         return None
     fm, body, _ = parse_note(text)
@@ -372,6 +381,9 @@ def render_brief_with_sources(
                  "a person sets `maturity: verified` in its frontmatter.)_")
         sections.append(block)
         sources.append((data["conventions_unreviewed"], "conventions-unreviewed"))
+
+    if data.get("conventions_unreadable"):
+        sections.append(f"_({_one_line(data['conventions_unreadable'])} is not shown: it cannot be read.)_")
 
     if data["conventions"]:
         body = data["conventions"]

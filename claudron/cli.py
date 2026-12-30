@@ -865,16 +865,19 @@ def cmd_new(args) -> int:
         )
         return 1
 
-    target.write_text(
-        compose_note(
-            note_type=args.type,
-            title=title,
-            owner=_derive_owner(args),
-            tags=tags_mod.canonicalize(vault, _tags_arg(args.tags) or []),  # the same canonical forms as capture
-            body=home_skeleton(args.type),  # a memory home starts with its sections
-            kind=args.kind,
-        )
+    text = compose_note(
+        note_type=args.type,
+        title=title,
+        owner=_derive_owner(args),
+        tags=tags_mod.canonicalize(vault, _tags_arg(args.tags) or []),  # the same canonical forms as capture
+        body=home_skeleton(args.type),  # a memory home starts with its sections
+        kind=args.kind,
     )
+    try:
+        target.write_text(text)
+    except OSError as exc:  # ``--force`` onto a note that may not be opened
+        print(f"the note cannot be written: {target}: {exc.strerror}", file=sys.stderr)
+        return 1
 
     if args.edit:
         editor = os.environ.get("EDITOR")
