@@ -585,7 +585,7 @@ vendor source; support for unobserved events is not promised by this snippet.
 | Group | Commands |
 |---|---|
 | vault | `init`, `status`, `validate`, `doctor`, `index` |
-| notes | `new`, `lookup`, `related`, `links`, `graph` |
+| notes | `new`, `lookup`, `related`, `links`, `graph`, `page` |
 | session | `recall`, `capture`, `sync`, `hooks` *(E2)* |
 | fleet | `fleet add`, `fleet list` |
 | integration | `plug`, `unplug`, `config`, `contract` |
@@ -853,6 +853,66 @@ vendor source; support for unobserved events is not promised by this snippet.
   - Gate on `"trust-aware-reads" in status --json → data.capabilities`. On an
     engine without it, `lookup` returns drafts ranked by score alone and
     `recall` has no `unverified` key, so a consumer splits drafts out itself.
+- `page --project P [--type decision] [--since WHEN]` — one project's decisions
+  as a page of Markdown, for a person to read or hand on. It reads the notes
+  under `projects/P/` and no other note, does not use or refresh the cached
+  index, and writes no file. The page names its project at the top. The current
+  decisions stand first, newest `created` first (by title within a day; one
+  without a readable date last), then `## Replaced`: a decision with `status:
+  superseded` or a `superseded_by`, or one that another decision of the project
+  lists in `supersedes` or links alone on a line of its `## Supersedes` section
+  (a link inside a sentence does not count), each with the title of what
+  replaced it. A replacement that is not on the page is not named. An archived
+  decision replaces as any other does, and with `--since` so does one with no
+  readable `created`; one created before `--since` does not, and neither does
+  an unreviewed one from a session or a web page. A decision never replaces
+  itself. Where several decisions carry the name it gives, or it carries that
+  name too in the same way (title and title), it means every one of them on the
+  page created on the nearest day after its own (`superseded_by`) or before it
+  (`supersedes`); with none there, those of its own day or without a date that
+  do not say the same of that name. A decision without a date means, in these
+  two cases, every other one of that name that does not say the same of it.
+  Where the name is not its own and none of them fits, it means the one the name
+  resolves to; where a `superseded_by` name of its own is on the page and none
+  fits, the entry reads `replaced` alone. For what an archived decision names,
+  the archived ones are looked at with those on the page. A draft (by `status`
+  or `maturity`) stays and says `draft`; one whose `status` is none of `draft`,
+  `ratified`, `superseded` and `archived` stays and says `status:` with the word,
+  cut at 40 characters, an address that the cut falls in left out whole;
+  a current decision past its `expires` date stays and says since when. A title
+  of which nothing shows reads `(no title)`. Each shows its `description` as a
+  summary, its `## Decision` section (without one, the start of its text,
+  labelled `Text`) and, beside that section, its `## Rationale` or else
+  `## Context`, each under a label in bold. Each of these is cut at 600 characters,
+  with a line naming the note's file; an address that the cut falls in is left
+  out whole. A page holds 40 decisions. Left out and
+  counted on the last line: archived decisions; unreviewed ones from a session
+  or a web page, also one that only the older harvest tag marks as from a
+  session, which a plain `lookup` still shows; notes of the project that have a
+  merge conflict or cannot be read, whatever their type; with `--since`,
+  decisions with no readable `created`; and those over 40. A note's text is
+  quoted, its Markdown marks escaped, its control characters dropped and
+  characters that show nothing left out, but for some that scripts and emoji
+  use, so it starts no heading, fence or table of its own, and no link but to
+  an address that is there to read. A web address that begins with `http://` or
+  `https://`, in a note's text, its title or its status, is written between `<`
+  and `>`, an `&` in it as `&amp;` only where it would be read as a character
+  (`&name;`, `&#1;`), so its link leads where
+  the note says; punctuation and a closing bracket of the sentence stay outside
+  it. A `www.` or mail address becomes a link too, and a `www.` one with marks
+  in it can lead elsewhere. On GitHub `$$…$$` still becomes a formula, and in a
+  comment `@name`, `#number` and a commit's hash become links. `WHEN` is as for
+  `subjects --since`. No `--project`, or a `--since` in another form, exits 2;
+  an unknown project, or no decision to show, says so on stderr, prints no page
+  and exits 0. `--json` `data` is `{project, known_project, type, since,
+  current, replaced, left_out}`; each decision is `{title, path, date, draft,
+  expired_since, replaced_by, summary, has_decision_section, decision, why,
+  cut, other_status}`, its text cut the same way but not escaped. `replaced_by`
+  is `""` for a replacement that is not on the page and `null` where no note
+  tells which one it was; `other_status` is the status the page shows, as YAML
+  reads it, cut at 40 characters, else `null`. `left_out` is `{archived,
+  external, conflict, unreadable, undated, over_cap}`. Gate on
+  `"page" in status --json → data.capabilities`.
 - `subjects [--type T] [--project P] [--since WHEN]` — the **derived subject registry** (#200 §4): every live
   note (not archived or superseded) that facts can be filed under, by title.
   There is no stored registry; a subject exists because its note does. `--json`

@@ -59,6 +59,7 @@ CAPABILITIES: tuple[str, ...] = (
     "review-worklist",  # review: read-only lifecycle and note findings
     "recall-snapshot",  # recall --at: a receipt for a committed snapshot
     "subjects-since",  # subjects --since: the notes created in a window, newest first, with the day
+    "page",          # page: one project's decisions as a page of Markdown, writing nothing
 )
 
 from .vault import Vault, detect
