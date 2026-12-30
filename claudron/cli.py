@@ -20,7 +20,6 @@ from .schema import (
     TYPES,
     Finding,
     _as_str_list,
-    is_reviewed,
     slugify,
     validate_path,
 )
@@ -425,7 +424,7 @@ def cmd_lookup(args) -> int:
         # results, never a path to open or a title to search a second time.
         results = [
             r for r in results
-            if is_reviewed(r.doc.maturity) and r.doc.status in ("current", "active", "ratified")
+            if r.doc.previewable
             and (args.select is None or str(r.doc.source_path.relative_to(vault.root)) == args.select)
         ]
 
@@ -1901,7 +1900,7 @@ def main(argv=None) -> int:
     p_lookup.add_argument(
         "--include-external", action="store_true",
         help="Include unreviewed drafts from the web or a session transcript "
-             "(withheld by default; authored drafts are always included)",
+             "(ordinary lookup includes authored drafts by default)",
     )
 
     sub.add_parser(

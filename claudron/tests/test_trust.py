@@ -296,6 +296,23 @@ def test_lookup_rechecks_a_choice_after_review_or_lifecycle_changes(vault, capsy
         assert json.loads(capsys.readouterr().out)["data"]["results"] == []
 
 
+@pytest.mark.parametrize("kind,status,default_shown", [
+    ("decision", "ratified", False), ("plan", "active", False),
+    ("knowledge", "active", True), ("runbook", "current", True),
+])
+def test_lookup_choices_use_type_defaults_when_status_is_removed(vault, capsys, kind, status, default_shown):
+    path = "_shared/knowledge/verified.md"
+    note = vault.root / path
+    text = note.read_text().replace("type: knowledge", f"type: {kind}")
+    argv = ["lookup", "--vault", str(vault.root), "rate limits", "--json", "--select", path]
+    note.write_text(text.replace("status: current", f"status: {status}"))
+    assert main(argv) == 0
+    assert json.loads(capsys.readouterr().out)["data"]["results"]
+    note.write_text(text.replace("status: current\n", ""))
+    assert main(argv) == 0
+    assert bool(json.loads(capsys.readouterr().out)["data"]["results"]) == default_shown
+
+
 def test_lookup_choices_scope_both_search_tiers_and_never_substitute_another_source(vault, capsys):
     note = vault.root / "_shared/knowledge/verified.md"
     for name in ("north", "south"):

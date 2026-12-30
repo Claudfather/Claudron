@@ -814,8 +814,9 @@ vendor source; support for unobserved events is not promised by this snippet.
   `lookup --choices QUERY` searches shared notes plus only the tiers named
   by `--project` and `--fleet`. Pass the caller's allowed scope explicitly.
   Both indexed and full-text matches follow this rule. The normal ranked
-  window (`--limit`, default 5) is filtered to reviewed notes with status
-  `current`, `active` or `ratified`. Fewer than five choices can remain.
+  window (`--limit`, default 5) is filtered to reviewed notes whose type
+  accepts their status as `current`, `active` or `ratified`. A missing status
+  uses the schema default for that type. Fewer than five choices can remain.
   Larger limits repeat that search from the beginning. Neither mode allows
   a nonpositive limit or any `--include-*` option (exit 2).
 
@@ -837,7 +838,7 @@ vendor source; support for unobserved events is not promised by this snippet.
     rank first, with unrated notes ahead of drafts at equal score (#247).
     An **`external`** draft is withheld unless
     **`--include-external`**, and an included one ranks after every other note.
-    An authored draft is always included, labelled `(draft)`; an included
+    Ordinary lookup includes authored drafts, labelled `(draft)`. An included
     external one, `(unverified draft)`. Plain `subjects` and `resolve` output
     labels a candidate the same way.
   - **`recall --json`** adds `trust`, `trusted` and `source_url` to every note,

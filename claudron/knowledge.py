@@ -14,7 +14,7 @@ from __future__ import annotations
 import json
 import re
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date
 from math import log
 from pathlib import Path
@@ -24,11 +24,13 @@ from .locking import VaultLockTimeout, atomic_write_text, vault_write_lock
 from .schema import (
     LOOKUP_EXCLUDED,
     RELATIONS,
+    STATUS_VOCAB,
     _as_str_list,
     claimed_names,
     content_fingerprint,
     has_conflict_markers,
     is_person_note,
+    is_reviewed,
     ladder_index,
     slugify,
     trust_class,
@@ -64,6 +66,19 @@ class KnowledgeDoc:
     updated: str = ""  # sortable stamp (updated, else created)
     source_type: str = ""  # how the content arrived (SCHEMA.md); decides `trust`
     source_url: str = ""  # its provenance, shown beside an unverified note
+    # Preserve the existing status value for ordinary search and recall.
+    _status_declared: bool = field(default=True, kw_only=True, repr=False, compare=False)
+
+    @property
+    def previewable(self) -> bool:
+        """A reviewed lookup hit whose lifecycle permits an explicit preview."""
+        vocab = STATUS_VOCAB.get(self.note_type)
+        if not vocab or not is_reviewed(self.maturity):
+            return False
+        status = self.status if self._status_declared else vocab["default"]
+        return status in ("current", "active", "ratified") and (
+            status in vocab["canonical"] or status in vocab["legacy"]
+        )
 
     @property
     def trust(self) -> str:
@@ -146,6 +161,7 @@ def _parse_doc(path: Path, tier: str, root: Path) -> KnowledgeDoc | None:
         source_path=path,
         tier=tier,
         status=fm.get("status", "active"),
+        _status_declared="status" in fm,
         expires=str(fm.get("expires", "")),
         note_type=str(fm.get("type", "")),
         maturity=str(fm.get("maturity", "")),
