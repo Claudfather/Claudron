@@ -143,25 +143,27 @@ _m004_needed, _m004_apply = _gitignore_rules_migration("m004", CREDENTIAL_IGNORE
 
 
 #: The tag harvested notes carried before SCHEMA.md had ``source_type: session``
-#: (#200 §1). Read only by m003, which moves such drafts to the field.
+#: (#200 §1). Both the original migration and its forward repair use it.
 _PRE_SESSION_TAG = "origin:session-harvest"
 
 
 def _pre_session_drafts(vault: Vault) -> list[Path]:
-    """Drafts tagged as harvested whose ``source_type`` doesn't say ``session`` yet.
+    """Tagged drafts with no source or the legacy ``inline`` placeholder.
 
+    Leave every other source intact, including unknown or malformed values.
     A read-only walk (no index build): ``doctor`` without ``--fix`` writes nothing.
     """
     from .knowledge import _iter_indexable
-    from .schema import EXTERNAL_SOURCE_TYPES, _as_str_list
+    from .schema import _as_str_list, vocab_value
 
     found = []
     for md, _tier, text in _iter_indexable(vault):
         if _PRE_SESSION_TAG not in text:
             continue  # the cheap test first: `needed` runs on every doctor call
         fm, _ = parse_frontmatter(text)
-        if fm.get("maturity") == "draft" and _PRE_SESSION_TAG in _as_str_list(fm.get("tags")) \
-                and fm.get("source_type") not in EXTERNAL_SOURCE_TYPES:  # a `url` keeps its real provenance
+        if (vocab_value(fm.get("maturity")) == "draft"
+                and _PRE_SESSION_TAG in _as_str_list(fm.get("tags"))
+                and vocab_value(fm.get("source_type")) in ("", "inline")):
             found.append(md)
     return found
 
@@ -170,19 +172,28 @@ def _m003_needed(vault: Vault) -> bool:
     return bool(_pre_session_drafts(vault))
 
 
+def _m005_needed(vault: Vault) -> bool:
+    # Earlier vaults will run the corrected m003 in this same chain.
+    return vault_format(vault) >= 3 and _m003_needed(vault)
+
+
 def _m003_apply(vault: Vault) -> list[Path]:
     """Set ``source_type: session`` on pre-``session`` harvested drafts, so trust-aware
     reads treat them as external (#200 §1). Line-level: nothing else in the note moves."""
     from .schema import set_frontmatter_field
 
-    written = []
+    # Check every edit before writing any. A line edit of a folded YAML scalar
+    # can leave its continuation behind, producing e.g. "session inline".
+    edits = {}
     for path in _pre_session_drafts(vault):
         text = path.read_text()
         fixed = set_frontmatter_field(text, "source_type", "session")
-        if fixed != text:
-            path.write_text(fixed)
-            written.append(path)
-    return written
+        if parse_frontmatter(fixed)[0].get("source_type") != "session":
+            raise MigrationRefused(f"{path.relative_to(vault.root)}: cannot safely set source_type to session")
+        edits[path] = fixed
+    for path, fixed in edits.items():
+        path.write_text(fixed)
+    return list(edits)
 
 
 #: The registry, in application order. A vault-shape change adds its entry here
@@ -196,6 +207,8 @@ MIGRATIONS: tuple[Migration, ...] = (
               _m003_needed, _m003_apply),
     Migration("m004", 4, "add the credential-name .gitignore rules: key files, .env.*, .netrc, "
               "credential JSON", _m004_needed, _m004_apply),
+    Migration("m005", 5, "mark harvested drafts missed by m003 (#283)",
+              _m005_needed, _m003_apply),
 )
 
 

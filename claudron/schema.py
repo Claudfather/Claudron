@@ -220,9 +220,15 @@ def vocab_value(value: object) -> str:
     return "".join(str(value if value is not None else "").split()).lower()
 
 
+def maturity_rung(value: object) -> str:
+    """Canonical maturity for comparisons and reports, or "" for an unrated note."""
+    maturity = vocab_value(value)
+    return maturity if maturity in MATURITY_VALUES else ""
+
+
 def is_reviewed(maturity: object) -> bool:
     """True for a maturity a person vouched for (:data:`REVIEWED_MATURITIES`), however spelled."""
-    return vocab_value(maturity) in REVIEWED_MATURITIES
+    return maturity_rung(maturity) in REVIEWED_MATURITIES
 
 
 def trust_class(maturity: object, source_type: object) -> str:
@@ -230,11 +236,10 @@ def trust_class(maturity: object, source_type: object) -> str:
 
     Both values are read through :func:`vocab_value`, so case and blanks never
     change the class. A note from outside (:data:`EXTERNAL_SOURCE_TYPES`) is
-    ``external`` until it is reviewed. Otherwise only ``draft`` is unreviewed: a
-    value off the ladder reads as unrated, which is trusted (legacy notes predate
-    the axis).
+    ``external`` until it is reviewed. Authored notes off the ladder retain the
+    legacy ``trusted`` read class but do not count as reviewed.
     """
-    maturity, source_type = vocab_value(maturity), vocab_value(source_type)
+    maturity, source_type = maturity_rung(maturity), vocab_value(source_type)
     if source_type in EXTERNAL_SOURCE_TYPES and maturity not in REVIEWED_MATURITIES:
         return "external"
     if maturity != MATURITY_VALUES[0]:
@@ -248,8 +253,8 @@ def ladder_index(maturity: object) -> int:
     promote reads it for direction (higher = a promotion), and lookup's sort
     negates it (``-ladder_index`` puts canonical first, unrated last). Read
     through :func:`vocab_value`, like :func:`trust_class`."""
-    maturity = vocab_value(maturity)
-    return MATURITY_VALUES.index(maturity) if maturity in MATURITY_VALUES else -1
+    maturity = maturity_rung(maturity)
+    return MATURITY_VALUES.index(maturity) if maturity else -1
 
 
 def _as_str_list(value) -> list[str]:

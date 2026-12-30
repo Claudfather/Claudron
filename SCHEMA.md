@@ -55,8 +55,10 @@ read class:
 | `external` | `source_type` `url` or `session`, unless `maturity` is verified or canonical |
 
 `maturity` and `source_type` are read the same however they are cased or
-spaced: `Draft`, `draft ` and `DRAFT` are one value. Promoting a note
-(`claudron promote`) makes it trusted whatever its origin.
+spaced: `Draft`, `draft ` and `DRAFT` are one value. Unknown and malformed
+maturities count as unrated and never establish review. Promoting a note
+to verified or canonical makes it trusted whatever its origin. Promoting to
+the current rung leaves the note and its review stamps unchanged.
 
 **Reviewed** means `maturity: verified` or `canonical`. Reviewed notes can
 supply automatic context. Eligible unreviewed notes, including authored
@@ -72,8 +74,11 @@ amendment uses `evidence.asserted_by: user` and an alias amendment uses
 
 See the [CLI contract](documentation/specs/CLI_CONTRACT.md) for lookup and recall
 behavior. Harvested drafts written before `source_type: session` existed carry
-the tag `origin:session-harvest` instead; `claudron doctor --fix` (migration
-m003) moves them to the field.
+the tag `origin:session-harvest` instead. For those drafts, `claudron doctor
+--fix` sets a missing, blank or legacy `inline` source to `session` (m003,
+or m005 for vaults already at format 3 or 4). Other sources and maturity
+stay intact. A source overwritten by an earlier migration cannot be inferred
+from the tag.
 
 ### Facts
 
