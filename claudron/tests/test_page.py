@@ -141,7 +141,7 @@ def test_note_text_cannot_pass_for_the_page_or_break_it(vault: Path, capsys):
     hostile += ("- # one\n1. # two\n- - # three\n-   # four\n-\t# five\n1. ---\n+ ---\n"
                 "below\n:-:\n:--\n-:\n&#x202e; &lt;b&gt;\n**Why:** not the page's\n")
     unseen = "".join(map(chr, (0x034F, 0x115F, 0x1160, 0x17B4, 0x17B5, 0x2800, 0x3164, 0xFE00, 0xFE0D, 0xFFA0,
-                               0xE0100, 0xE01EF)))
+                               0xE0100, 0xE01EF, 0x2065, 0xFFF0, 0xFFF8, 0xE0000, 0xE0002, 0xE0080, 0xE0FFF)))
     kept = "".join(map(chr, (0x180B, 0xFE0E, 0xFE0F)))
     hostile += f"fill{unseen}ed{kept}\n"
     _note(vault, "Hostile", f"## Decision\n\n{hostile}",
@@ -173,7 +173,7 @@ def test_without_the_section_the_start_of_the_text_is_shown(vault: Path, capsys)
     _note(vault, "Reasoned", "## Context\n\nThe old way was slow.\n\n## Decision\n\n- use two\n- not three\n",
           description="Two, not three.", created="2026-10-01")
     _, out, _ = _page(vault, capsys)
-    assert "### Free\n2026-11-01\n> We keep it plain.\n\n" in out
+    assert "### Free\n2026-11-01\n> **Text:** We keep it plain.\n\n" in out
     assert ("> **Summary:** Two, not three.\n>\n> **Decision:**\n>\n> - use two\n> - not three\n>\n"
             "> **Why:** The old way was slow.\n") in out
     assert out.count("Only the background.") == 1
@@ -341,3 +341,55 @@ def test_it_writes_no_file(vault: Path, capsys):
     _page(vault, capsys)
     _page(vault, capsys, "--json")
     assert tree() == before
+
+
+@pytest.mark.parametrize("days, current, replaced", [
+    pytest.param(("2026-01-01", "2026-02-01", "2026-02-01"), ["2026-02-01"] * 2, ["2026-01-01"],
+                 id="two of one day over an older one"),
+    pytest.param(("2026-02-01",) * 3, ["2026-02-01"] * 3, [], id="three of one day"),
+    pytest.param((None,) * 3, [None] * 3, [], id="three without a date"),
+    pytest.param(("2026-02-01", "2026-02-01", "2026-03-01"), ["2026-03-01"], ["2026-02-01"] * 2,
+                 id="two of one day and a newer one"),
+])
+def test_revisions_of_one_day_do_not_replace_each_other(vault: Path, capsys, days, current, replaced):
+    for number, day in enumerate(days):
+        _note(vault, f"queue-{number}", title="Queue", created=day,
+              supersedes=None if day == "2026-01-01" else ["[[Queue]]"])
+    data = json.loads(_page(vault, capsys, "--json")[1])["data"]
+    assert [one["date"] for one in data["current"]] == current
+    assert [(one["date"], one["replaced_by"]) for one in data["replaced"]] == [(day, "Queue") for day in replaced]
+
+
+def test_an_old_decision_written_down_later_reads_replaced_alone(vault: Path, capsys):
+    _note(vault, "queue-old", title="Queue", status="superseded", created="2026-03-01", superseded_by="[[Queue]]")
+    _note(vault, "queue-new", title="Queue", created="2026-02-01")
+    _, out, _ = _page(vault, capsys)
+    current, replaced = out.split("## Replaced")
+    assert "### Queue\n2026-02-01\n" in current and "### Queue\n2026-03-01, replaced\n" in replaced
+
+
+def test_the_days_count_only_where_both_carry_the_name_the_same_way(vault: Path, capsys):
+    _note(vault, "Queue", created="2026-03-01")
+    _note(vault, "Queue per worker", created="2026-02-01", aliases=["Queue"], supersedes=["[[Queue]]"])
+    _, out, _ = _page(vault, capsys)
+    assert "### Queue\n2026-03-01, replaced by: Queue per worker\n" in out
+
+
+def test_a_long_status_is_cut(vault: Path, capsys):
+    _note(vault, "Long", status="x" * 60)
+    _, out, _ = _page(vault, capsys)
+    assert f"2026-11-01, status: {'x' * 40}\u2026\n" in out
+
+
+def test_a_web_address_leads_where_the_note_says(vault: Path, capsys):
+    _note(vault, "Linked", "## Decision\n\nSee https://example.com/a_b?x=1&y=2~c*d, (https://example.com/e_(f)).\n"
+          "**https://example.com/g_h** and _http://example.com/i_.\n")
+    _, out, _ = _page(vault, capsys)
+    assert ("> **Decision:** See <https://example.com/a_b?x=1&amp;y=2~c*d>, (<https://example.com/e_(f)>).\n"
+            "> \\*\\*<https://example.com/g_h>\\*\\* and \\_<http://example.com/i>\\_.\n") in out
+
+
+def test_a_text_without_the_section_opens_with_a_label(vault: Path, capsys):
+    _note(vault, "Alert", "[!NOTE]\nRead me.\n")
+    _, out, _ = _page(vault, capsys)
+    assert "> **Text:** \\[!NOTE\\]\n> Read me.\n" in out
