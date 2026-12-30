@@ -58,6 +58,7 @@ CAPABILITIES: tuple[str, ...] = (
     "declared-root",  # plug/unplug/config --root PATH: the bridge file's consumer root, never walked for (#243)
     "review-worklist",  # review: read-only lifecycle and note findings
     "recall-snapshot",  # recall --at: a receipt for a committed snapshot
+    "subjects-since",  # subjects --since: the notes created in a window, newest first, with the day
 )
 
 from .vault import Vault, detect

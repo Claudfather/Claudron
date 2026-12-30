@@ -14,9 +14,10 @@ a home becomes one more filter, not a different shape.
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field
+from datetime import date, datetime
 
-from .knowledge import W_ALIAS_EXACT, W_TITLE_EXACT, _score_index_entry, ensure_index
-from .schema import LOOKUP_EXCLUDED, _as_str_list, slugify, trust_class
+from .knowledge import W_ALIAS_EXACT, W_TITLE_EXACT, _read_note, _score_index_entry, ensure_index
+from .schema import LOOKUP_EXCLUDED, _as_str_list, parse_note, slugify, trust_class
 from .vault import Vault
 
 #: A name whose slug is the note's slug (``api-guide`` ↔ ``API Guide``): under an
@@ -86,6 +87,30 @@ def subjects(vault: Vault, *, note_type: str | None = None, project: str | None 
     """
     entries = _live(ensure_index(vault).get("entries", []), note_type, project, kind)
     return sorted((_subject(e) for e in entries), key=lambda s: (s.title.lower(), s.path))
+
+
+def created_since(vault: Vault, found: list[Subject], since: date) -> tuple[list[tuple[date, Subject]], int]:
+    """Of *found*, those created on *since* or later, as ``(day, subject)`` with the newest day first and in
+    *found*'s order within a day; and how many have no ``created`` date that can be read."""
+    dated = [(_created(vault, s.path), s) for s in found]
+    listed = sorted(((day, s) for day, s in dated if day is not None and day >= since),
+                    key=lambda pair: pair[0], reverse=True)
+    return listed, sum(day is None for day, _ in dated)
+
+
+def _created(vault: Vault, path: str) -> date | None:
+    """The day of a note's ``created``, read from the note itself: the index holds ``updated`` only, and no
+    check keeps ``updated`` from lying before ``created``. ``None`` when it can't be read."""
+    text = _read_note(vault.root / path, vault.root)
+    value = None if text is None else (parse_note(text)[0] or {}).get("created")
+    if isinstance(value, datetime):
+        return value.date()
+    if isinstance(value, date):
+        return value
+    try:
+        return date.fromisoformat(value)
+    except (TypeError, ValueError):
+        return None
 
 
 def resolve(vault: Vault, name: str, *, note_type: str | None = None, aliases: list[str] | None = None,
