@@ -353,8 +353,10 @@ def test_it_writes_no_file(vault: Path, capsys):
 ])
 def test_revisions_of_one_day_do_not_replace_each_other(vault: Path, capsys, days, current, replaced):
     for number, day in enumerate(days):
+        # Of the two that a newer one follows, the first names nothing: the newer one still means both.
+        silent = day == "2026-01-01" or (number == 0 and "2026-03-01" in days)
         _note(vault, f"queue-{number}", title="Queue", created=day,
-              supersedes=None if day == "2026-01-01" else ["[[Queue]]"])
+              supersedes=None if silent else ["[[Queue]]"])
     data = json.loads(_page(vault, capsys, "--json")[1])["data"]
     assert [one["date"] for one in data["current"]] == current
     assert [(one["date"], one["replaced_by"]) for one in data["replaced"]] == [(day, "Queue") for day in replaced]
@@ -375,6 +377,44 @@ def test_the_days_count_only_where_both_carry_the_name_the_same_way(vault: Path,
     assert "### Queue\n2026-03-01, replaced by: Queue per worker\n" in out
 
 
+@pytest.mark.parametrize("days, replaced", [
+    pytest.param(("2026-01-01", "2026-02-01", "2026-03-01"), ["Queue", "Queue", "Per worker"], id="one after another"),
+    pytest.param(("2026-01-01", "2026-02-01", "2026-02-01"), ["Queue", "Per worker", "Per worker"],
+                 id="two of one day"),
+])
+def test_a_decision_of_another_title_replaces_the_newest_of_a_name(vault: Path, capsys, days, replaced):
+    for number, day in enumerate(days):
+        _note(vault, f"queue-{number}", title="Queue", created=day, supersedes=["[[Queue]]"] if number else None)
+    _note(vault, "Per worker", created="2026-04-01", supersedes=["[[Queue]]"])
+    data = json.loads(_page(vault, capsys, "--json")[1])["data"]
+    assert [one["title"] for one in data["current"]] == ["Per worker"]
+    assert sorted(one["replaced_by"] for one in data["replaced"]) == sorted(replaced)
+
+
+def test_an_address_in_a_title_and_a_status_leads_where_the_note_says(vault: Path, capsys):
+    _note(vault, "old", title="See https://example.com/a_b first", created="2026-01-01",
+          status="https://example.com/c_d")
+    _note(vault, "new", title="Now https://example.com/e_f", supersedes=["[[old]]"])
+    _, out, _ = _page(vault, capsys)
+    assert "### See <https://example.com/a_b> first\n" in out
+    assert "status: <https://example.com/c_d>, replaced by: Now <https://example.com/e_f>\n" in out
+
+
+def test_an_address_that_the_cut_falls_in_is_left_out_whole(vault: Path, capsys):
+    words = "word " * 100
+    _note(vault, "Long", f"## Decision\n\n{words}https://example.com/{'a' * 200}\n",
+          description="https://example.com/" + "b" * 700)
+    _, out, _ = _page(vault, capsys)
+    assert "example.com" not in out and "Cut here." in out
+    assert f"> **Decision:** {words.rstrip()}\n" in out and "**Summary:**" not in out
+
+
+def test_an_address_that_the_cut_of_a_status_falls_in_is_left_out_whole(vault: Path, capsys):
+    _note(vault, "Long", status="see https://example.com/" + "c" * 40)
+    _, out, _ = _page(vault, capsys)
+    assert "status: see …\n" in out and "example.com" not in out
+
+
 def test_a_long_status_is_cut(vault: Path, capsys):
     _note(vault, "Long", status="x" * 60)
     _, out, _ = _page(vault, capsys)
@@ -392,6 +432,10 @@ def test_a_web_address_leads_where_the_note_says(vault: Path, capsys):
 @pytest.mark.parametrize("address, written", [
     pytest.param("https://example.com/a?x=1&copy;=2", "https://example.com/a?x=1&amp;copy;=2", id="a named character"),
     pytest.param("https://example.com/b?x=&#35;3", "https://example.com/b?x=&amp;#35;3", id="a numbered character"),
+    pytest.param("https://example.com/c?x=&#00000035;3", "https://example.com/c?x=&amp;#00000035;3",
+                 id="a number of eight digits"),
+    pytest.param("https://example.com/d?x=&#x00000023;3", "https://example.com/d?x=&amp;#x00000023;3",
+                 id="a hexadecimal number of eight digits"),
 ])
 def test_an_address_holding_a_reference_stays_as_written(vault: Path, capsys, address, written):
     _note(vault, "Links", f"## Decision\n\nSee {address} now.\n")

@@ -863,21 +863,26 @@ vendor source; support for unobserved events is not promised by this snippet.
   decision replaces as any other does, and with `--since` so does one with no
   readable `created`; one created before `--since` does not, and neither does
   an unreviewed one from a session or a web page. A decision never replaces
-  itself. Where a name it gives is its own too, in the same way (title and
-  title), it means every decision of that name on the page created on the
-  nearest day after its own (`superseded_by`) or before it (`supersedes`); with
-  none there, those of its own day or without a date that do not say the same
-  of that name, and for a decision without a date every other one that does
-  not. Where a `superseded_by` name is on the page and none of them fits, the
-  entry reads `replaced` alone. A draft (by `status` or `maturity`) stays and
-  says `draft`; one whose `status` is none of `draft`, `ratified`, `superseded`
-  and `archived` stays and says `status:` with the word, cut at 40 characters;
+  itself. Where several decisions carry the name it gives, or it carries that
+  name too in the same way (title and title), it means every one of them on the
+  page created on the nearest day after its own (`superseded_by`) or before it
+  (`supersedes`); with none there, those of its own day or without a date that
+  do not say the same of that name. A decision without a date means, in these
+  two cases, every other one of that name that does not say the same of it.
+  Where the name is not its own and none of them fits, it means the one the name
+  resolves to; where a `superseded_by` name of its own is on the page and none
+  fits, the entry reads `replaced` alone. For what an archived decision names,
+  the archived ones are looked at with those on the page. A draft (by `status`
+  or `maturity`) stays and says `draft`; one whose `status` is none of `draft`,
+  `ratified`, `superseded` and `archived` stays and says `status:` with the word,
+  cut at 40 characters, an address that the cut falls in left out whole;
   a current decision past its `expires` date stays and says since when. A title
   of which nothing shows reads `(no title)`. Each shows its `description` as a
   summary, its `## Decision` section (without one, the start of its text,
   labelled `Text`) and, beside that section, its `## Rationale` or else
   `## Context`, each under a label in bold. Each of these is cut at 600 characters,
-  with a line naming the note's file. A page holds 40 decisions. Left out and
+  with a line naming the note's file; an address that the cut falls in is left
+  out whole. A page holds 40 decisions. Left out and
   counted on the last line: archived decisions; unreviewed ones from a session
   or a web page, also one that only the older harvest tag marks as from a
   session, which a plain `lookup` still shows; notes of the project that have a
@@ -887,8 +892,9 @@ vendor source; support for unobserved events is not promised by this snippet.
   characters that show nothing left out, but for some that scripts and emoji
   use, so it starts no heading, fence or table of its own, and no link but to
   an address that is there to read. A web address that begins with `http://` or
-  `https://` is written between `<` and `>`, an `&` in it as `&amp;` only where
-  it would be read as a character (`&name;`, `&#1;`), so its link leads where
+  `https://`, in a note's text, its title or its status, is written between `<`
+  and `>`, an `&` in it as `&amp;` only where it would be read as a character
+  (`&name;`, `&#1;`), so its link leads where
   the note says; punctuation and a closing bracket of the sentence stay outside
   it. A `www.` or mail address becomes a link too, and a `www.` one with marks
   in it can lead elsewhere. On GitHub `$$…$$` still becomes a formula, and in a

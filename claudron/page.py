@@ -43,7 +43,7 @@ _ADDRESS = re.compile(r"(?i:https?)://[\w\[][^\s<>]*")
 _AFTER_ADDRESS = "?!.,:;*_~'\"`|"
 _BRACKETS = {")": "(", "]": "[", "}": "{"}
 #: What may be read as a character, in a web address too: ``&name;``, ``&#1;`` or ``&#x1;``.
-_REFERENCE = re.compile(r"&(#[0-9]{1,7};|#[xX][0-9a-fA-F]{1,6};|[A-Za-z][A-Za-z0-9]{0,31};)")
+_REFERENCE = re.compile(r"&(#[0-9]{1,8};|#[xX][0-9a-fA-F]{1,8};|[A-Za-z][A-Za-z0-9]{0,31};)")
 #: The statuses that the page has its own way to show.
 _STATUSES = STATUS_VOCAB["decision"]["canonical"]
 #: A link that is all there is on its line, after a list mark or none.
@@ -191,24 +191,27 @@ def _replacements(notes: list[_Note], aside: list[_Note]) -> dict[str, str | Non
 
 
 def _other(name: str, notes: list[_Note], asking: _Note, *, newer: bool) -> list[dict]:
-    """What ``name`` stands for, the note that asks left out of the match: it cannot replace itself. Where that
-    note carries the name the way the others do (title and title), it means all of those of the nearest day
-    before its own, or after it for a replacement it names (``newer``). With none there, it means those of its
-    own day or without a date that don't say the same of that name."""
+    """What ``name`` stands for, the note that asks left out of the match: it cannot replace itself. Where
+    several notes carry the name, or the note that asks carries it the way they do (title and title), it means
+    all of those of the nearest day before its own, or after it for a replacement it names (``newer``). With
+    none there, it means those of its own day or without a date that don't say the same of that name, and with
+    none of those either, a name that isn't its own means the one note it resolves to."""
     index = build_resolution_index([n.entry for n in notes if n is not asking])
     hit = resolve_target(name, index)
     if not hit:
         return []
     key = name.lower()
     way = next(way for way in ("by_title", "by_alias", "by_slug") if key in getattr(index, way))
-    if key not in getattr(build_resolution_index([asking.entry]), way):
-        return [hit]
+    own = key in getattr(build_resolution_index([asking.entry]), way)
     found = {entry["path"] for entry in getattr(index, way)[key]}
+    if not own and len(found) == 1:
+        return [hit]
     side = sorted((n for n in notes if n.entry["path"] in found), key=lambda n: n.entry["path"])
     if asking.day and (dated := [n for n in side if n.day and (n.day > asking.day if newer else n.day < asking.day)]):
         nearest = (min if newer else max)(n.day for n in dated)
         return [n.entry for n in dated if n.day == nearest]
-    return [n.entry for n in side if (not asking.day or n.day in (None, asking.day)) and not _says(n, key, newer)]
+    level = [n.entry for n in side if (not asking.day or n.day in (None, asking.day)) and not _says(n, key, newer)]
+    return level or ([] if own else [hit])
 
 
 def _says(note: _Note, key: str, newer: bool) -> bool:
@@ -242,7 +245,7 @@ def _decision(note: _Note, replacer: str | None, is_replaced: bool, today: date)
             cut.append(True)
             head = text[:MAX_PART]
             at = max(head.rfind(" "), head.rfind("\n"))
-            text = head[:at if at > MAX_PART // 2 else MAX_PART].rstrip()
+            text = _cut(text, at if at > MAX_PART // 2 else MAX_PART).rstrip()
         return text or None
 
     summary = part(str(note.header.get("description") or ""))
@@ -263,7 +266,7 @@ def _other_status(status: object) -> str | None:
     if vocab_value(status) in ("", *_STATUSES):
         return None
     text = str(status)
-    return text if len(text) <= MAX_STATUS else text[:MAX_STATUS] + "…"
+    return text if len(text) <= MAX_STATUS else _cut(text, MAX_STATUS) + "…"
 
 
 def _sections(lines: list[str]) -> dict[str, str]:
@@ -349,7 +352,7 @@ def _clean(text: str) -> str:
 
 def _one_line(text: str) -> str:
     words = (_clean(word) for word in text.split())
-    return " ".join(word for word in words if word).translate(_TITLE_MARKS)
+    return _marked(" ".join(word for word in words if word), _TITLE_MARKS)
 
 
 def _title_line(title: str) -> str:
@@ -370,7 +373,15 @@ def _quoted_line(line: str) -> str:
     return before + ("\\" + text if text.startswith("#") else text)
 
 
-def _marked(text: str) -> str:
+def _cut(text: str, at: int) -> str:
+    """``text`` up to ``at``, or up to the start of a web address that a cut there would split."""
+    for found in _ADDRESS.finditer(text):
+        if found.start() < at < found.end():
+            return text[:found.start()]
+    return text[:at]
+
+
+def _marked(text: str, marks: dict[int, str] = _MARKS) -> str:
     """``text`` with its marks escaped, but for a web address: that is written as a link to just what it says."""
     out, done = [], 0
     for found in _ADDRESS.finditer(text):
@@ -378,9 +389,9 @@ def _marked(text: str) -> str:
         while address[-1] in _AFTER_ADDRESS or (
                 address[-1] in _BRACKETS and address.count(address[-1]) > address.count(_BRACKETS[address[-1]])):
             address = address[:-1]
-        out += [text[done:found.start()].translate(_MARKS), "<", _REFERENCE.sub(_kept, address), ">"]
+        out += [text[done:found.start()].translate(marks), "<", _REFERENCE.sub(_kept, address), ">"]
         done = found.start() + len(address)
-    return "".join(out) + text[done:].translate(_MARKS)
+    return "".join(out) + text[done:].translate(marks)
 
 
 def _kept(found: re.Match) -> str:
