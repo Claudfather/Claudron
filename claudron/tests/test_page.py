@@ -171,6 +171,15 @@ def test_a_page_holds_forty_decisions_and_counts_the_rest(vault: Path, capsys):
     assert out.splitlines()[-1] == "Left out: 2 decisions over the 40 a page holds."
 
 
+def test_a_replacement_cut_off_the_page_is_not_named(vault: Path, capsys):
+    for n in range(41):
+        _note(vault, f"Rule {n:02d}", status="superseded", created=f"2026-{1 + n // 28:02d}-{1 + n % 28:02d}",
+              superseded_by="[[Rule 00]]" if n == 40 else None)
+    _, out, _ = _page(vault, capsys)
+    assert "### Rule 40\n2026-02-13, replaced by a note that is not on this page\n" in out
+    assert "### Rule 00" not in out
+
+
 def test_since_keeps_what_was_created_since_then(vault: Path, capsys):
     _note(vault, "Late", created="2026-12-01")
     _note(vault, "Early", created="2026-01-01")

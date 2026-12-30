@@ -88,10 +88,13 @@ def decisions_page(vault: Vault, project: str, *, since: date | None = None, tod
     notes.sort(key=lambda n: n.day or date.min, reverse=True)
     notes.sort(key=lambda n: n.entry["path"] in replaced)  # stable: current first, each part newest first
     page.left_out["over_cap"] = max(0, len(notes) - MAX_DECISIONS)
-    for note in notes[:MAX_DECISIONS]:
+    shown = notes[:MAX_DECISIONS]
+    titles = {n.entry["path"]: str(n.entry["title"]) for n in shown}
+    for note in shown:
         path = note.entry["path"]
+        by = replaced.get(path)
         part = page.replaced if path in replaced else page.current
-        part.append(_decision(note, replaced.get(path), path in replaced, today or date.today()))
+        part.append(_decision(note, titles.get(by, "") if by else by, path in replaced, today or date.today()))
     return page
 
 
@@ -135,8 +138,8 @@ def _unreviewed_from_outside(entry: dict) -> bool:
 
 
 def _replacements(notes: list[_Note]) -> dict[str, str | None]:
-    """``{path of a replaced decision: the title of what replaced it}``. Only notes on the page are named:
-    the title is ``""`` for a replacer that is not on it, and ``None`` when no note says which it was."""
+    """``{path of a replaced decision: the path of what replaced it}``, looking only among the page's notes:
+    ``""`` for a replacement that is not one of them, and ``None`` when no note says which it was."""
     index = build_resolution_index([n.entry for n in notes])
     replaced: dict[str, str | None] = {}
     for note in notes:
@@ -145,12 +148,12 @@ def _replacements(notes: list[_Note]) -> dict[str, str | None]:
         if successors or vocab_value(entry["status"]) == "superseded":
             named = [hit for name in successors
                      if (hit := resolve_target(name, index)) and hit["path"] != entry["path"]]
-            replaced[entry["path"]] = str(named[0]["title"]) if named else "" if successors else None
+            replaced[entry["path"]] = named[0]["path"] if named else "" if successors else None
     for note in sorted(notes, key=lambda n: (n.day or date.min, n.entry["path"]), reverse=True):
         for name in _relation_targets(note.header.get("supersedes")):
             hit = resolve_target(name, index)
             if hit and hit["path"] != note.entry["path"] and not replaced.get(hit["path"]):
-                replaced[hit["path"]] = str(note.entry["title"])
+                replaced[hit["path"]] = note.entry["path"]
     return replaced
 
 
