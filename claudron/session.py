@@ -122,6 +122,36 @@ def _question_terms(query: str | None) -> set[str]:
     return terms if len(terms) >= 3 else set()
 
 
+def _question_forms(term: str) -> tuple[str, ...]:
+    return (term, term + "s", term + "es") if len(term) >= 4 else (term,)
+
+
+def _visible_terms(terms: set[str], words: set[str]) -> set[str]:
+    return {t for t in terms if not words.isdisjoint(_question_forms(t))}
+
+
+def _sentence_supports(query: str, terms: set[str], title: set[str], sentence: str) -> bool:
+    """Keep the question's word order within each phrase of a single answer."""
+    tokens = _words(sentence)
+    visible = set(tokens)
+    matched = _visible_terms(terms, visible)
+    if len(matched) < 3 or len(terms - matched) > 1:
+        return False
+    # The lone remaining term must appear in the title or share a verb
+    # stem with a word repeated in both fields (e.g. delayed / delays).
+    for term in terms - matched - title:
+        if not (term.endswith("ed") and len(term) >= 6 and any(w.startswith(term[:-2]) for w in title & visible)):
+            return False
+    # A trailing modifier ("in cold weather") can precede the verb in
+    # the answer. Don't let that flexibility swap subject and object.
+    for phrase in re.split(r"\b(?:in|during)\b", query.lower(), maxsplit=1):
+        remaining = iter(tokens)
+        for term in _words(phrase):
+            if term in matched and not any(w in _question_forms(term) for w in remaining):
+                return False
+    return True
+
+
 def _question_match(query: str, terms: set[str], results: list[KnowledgeResult]) -> KnowledgeResult | None:
     """One otherwise weak, unambiguous answer backed by the visible guidance."""
     if not results or any(r.score >= RECALL_ABSTENTION_FLOOR for r in results):
@@ -139,18 +169,12 @@ def _question_match(query: str, terms: set[str], results: list[KnowledgeResult])
     title = set(_words(str(doc.title)))
     if not terms & title or "## History" in doc.body:
         return None
-    visible = set(_words(_summary(doc.body)))
-    matched = {t for t in terms if t in visible or (len(t) >= 4 and (t + "s" in visible or t + "es" in visible))}
-    if len(matched) < 3 or len(terms - matched) > 1:
+    sentences = re.split(r"(?<=[.!?;])\s+", _summary(doc.body))
+    if not any(_sentence_supports(query, terms, title, s) for s in sentences):
         return None
-    # The lone remaining term must appear in the title or share a verb
-    # stem with a word repeated in both fields (e.g. delayed / delays).
-    for term in terms - matched - title:
-        if not (term.endswith("ed") and len(term) >= 6 and any(w.startswith(term[:-2]) for w in title & visible)):
-            return None
     for other in results[1:]:
         if is_reviewed(other.doc.maturity) and (
-            other.score >= best.score or len(matched.intersection(_words(_summary(other.doc.body)))) >= 3
+            other.score >= best.score or len(_visible_terms(terms, set(_words(_summary(other.doc.body))))) >= 3
         ):
             return None
     return best

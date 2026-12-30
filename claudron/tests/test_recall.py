@@ -72,6 +72,47 @@ def test_question_does_not_mix_corrections_or_choose_between_competing_answers(e
     assert not recall(vault, query=query, limit=1)["notes"]
 
 
+def test_question_does_not_reverse_the_role_of_matching_words(empty_vault):
+    path = empty_vault / "_shared/knowledge/power.md"
+    path.write_text("---\ntitle: Backup power\nmaturity: verified\n---\n"
+                    "Backup batteries power porch lights during outages.\n")
+    vault = detect(empty_vault)
+    assert not recall(vault, query="Do porch lights power backup batteries during outages?")["notes"]
+    assert not recall(vault, query="What do porch lights power during outages?")["notes"]
+    assert recall(vault, query="Do backup batteries power porch lights during outages?")["notes"]
+
+
+def test_question_cannot_assemble_an_answer_from_unrelated_sentences(empty_vault):
+    from claudron.knowledge import build_index
+
+    path = empty_vault / "_shared/knowledge/trays.md"
+    original = ("---\ntitle: Canvas transport\nmaturity: verified\n---\n"
+                "A lined tray protects wet canvas during transport.\n")
+    path.write_text(original)
+    vault = detect(empty_vault)
+    query = "What protects wet canvas during transport?"
+    assert recall(vault, query=query)["notes"]
+    path.write_text(original + "\n## Addendum — 2026-12-01\n\n"
+                    "Wet canvas gets stored after transport. A lined tray protects labels during loading.\n")
+    build_index(vault)
+    assert not recall(vault, query=query)["notes"]
+
+
+def test_competing_plural_in_a_second_answer_vetoes_the_fallback(empty_vault):
+    from claudron.knowledge import build_index
+
+    base = empty_vault / "_shared/knowledge"
+    (base / "red.md").write_text("---\ntitle: Travel poster sleeves\nmaturity: verified\n---\n"
+                                 "A red sleeve protects travel posters.\n")
+    query = "What sleeve protects travel posters?"
+    vault = detect(empty_vault)
+    assert recall(vault, query=query)["notes"]
+    (base / "blue.md").write_text("---\ntitle: Packing material guidance\nmaturity: verified\n---\n"
+                                  "Blue sleeves protect travel posters.\n")
+    build_index(vault)
+    assert not recall(vault, query=query)["notes"]
+
+
 def test_question_supports_a_past_tense_only_with_a_shared_stem(empty_vault):
     path = empty_vault / "_shared/knowledge/event.md"
     path.write_text("---\ntitle: Storms and delays\nmaturity: verified\n---\n"
