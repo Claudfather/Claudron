@@ -856,32 +856,42 @@ vendor source; support for unobserved events is not promised by this snippet.
   index, and writes no file. The page names its project at the top. The current
   decisions stand first, newest `created` first (by title within a day; one
   without a readable date last), then `## Replaced`: a decision with `status:
-  superseded` or a `superseded_by`, or one that another decision on the page
+  superseded` or a `superseded_by`, or one that another decision of the project
   lists in `supersedes` or links alone on a line of its `## Supersedes` section
   (a link inside a sentence does not count), each with the title of what
-  replaced it. A replacement that is not on the page is not named. A draft (by
-  `status` or `maturity`) stays and says `draft`; a current decision past its
-  `expires` date stays and says since when. Each shows its `description` as a
-  summary, its `## Decision`
-  section (without one, the start of its text) and, beside that section, its
-  `## Rationale` or else `## Context`. Each of these is cut at 600 characters,
-  with a line naming the note's file. A page holds 40 decisions. Left out and
-  counted on the last line: archived decisions; unreviewed ones from a session
-  or a web page, which default reads withhold; notes of the project that have a
+  replaced it. A replacement that is not on the page is not named. An archived
+  decision replaces as any other does, and with `--since` so does one with no
+  readable `created`; one created before `--since` does not, and neither does an
+  unreviewed one from a session or a web page. A decision never replaces itself:
+  where a name it gives is its own too, it means the other decision of that name
+  created nearest after it (`superseded_by`) or before it (`supersedes`). A
+  draft (by `status` or `maturity`) stays and says `draft`; one whose `status` is none of
+  `draft`, `ratified`, `superseded` and `archived` stays and says `status:` with
+  the word; a current decision past its `expires` date stays and says since when.
+  A title of which nothing shows reads `(no title)`. Each shows its
+  `description` as a summary, its `## Decision` section (without one, the start
+  of its text) and, beside that section, its `## Rationale` or else
+  `## Context`, each under a label in bold. Each of these is cut at 600
+  characters, with a line naming the note's file. A page holds 40 decisions.
+  Left out and counted on the last line: archived decisions; unreviewed ones from
+  a session or a web page, also one that only the older harvest tag marks as from
+  a session, which a plain `lookup` still shows; notes of the project that have a
   merge conflict or cannot be read, whatever their type; with `--since`,
   decisions with no readable `created`; and those over 40. A note's text is
-  quoted, its Markdown marks escaped and its control characters dropped, so it
-  starts no heading, fence, link or table of its own; a bare web address still
-  reads as one. `WHEN` is as for `subjects --since`. No `--project`, or a
-  `--since` in another form, exits 2; an unknown project, or no decision to
-  show, says so on stderr, prints no page and exits 0. `--json` `data` is
-  `{project, known_project, type, since, current, replaced, left_out}`; each
-  decision is `{title, path, date, draft, expired_since, replaced_by, summary,
-  has_decision_section, decision, why, cut}`, its text cut the same way but not
-  escaped. `replaced_by` is `""` for a replacement that is not on the page and
-  `null` when no note names one. `left_out` is `{archived, external, conflict,
-  unreadable, undated, over_cap}`. Gate on `"page" in status --json →
-  data.capabilities`.
+  quoted, its Markdown marks escaped, its control characters dropped and
+  characters that show nothing left out, so it starts no heading, fence, link or
+  table of its own; a bare web or mail address, and in a GitHub comment also
+  `@name` and `#number`, still becomes a link. `WHEN` is as for
+  `subjects --since`. No `--project`, or a `--since` in another form, exits 2; an
+  unknown project, or no decision to show, says so on stderr, prints no page and
+  exits 0. `--json` `data` is `{project, known_project, type, since, current,
+  replaced, left_out}`; each decision is `{title, path, date, draft,
+  expired_since, replaced_by, summary, has_decision_section, decision, why, cut,
+  other_status}`, its text cut the same way but not escaped. `replaced_by` is
+  `""` for a replacement that is not on the page and `null` when no note names
+  one; `other_status` is the status word the page shows, as the header has it,
+  else `null`. `left_out` is `{archived, external, conflict, unreadable, undated,
+  over_cap}`. Gate on `"page" in status --json → data.capabilities`.
 - `subjects [--type T] [--project P] [--since WHEN]` — the **derived subject registry** (#200 §4): every live
   note (not archived or superseded) that facts can be filed under, by title.
   There is no stored registry; a subject exists because its note does. `--json`
