@@ -783,7 +783,11 @@ def validate_path(target: Path, *, strict: bool, vault_root: Path | None = None,
 
     def one(p: Path) -> tuple[list[Finding], dict | None]:
         """Per-file dispatch: conventions budget vs note validation."""
-        text = p.read_text()
+        try:
+            text = p.read_text()
+        except (OSError, UnicodeError) as exc:  # named, and the other notes are still checked
+            why = getattr(exc, "strerror", None) or "it is not UTF-8 text"
+            return [Finding("E004", "error", rel(p), None, None, f"the note cannot be read: {why}")], None
         if has_conflict_markers(text):
             # Name the actual condition — a frontmatter conflict would
             # otherwise misdiagnose as generic E004 and a body-only

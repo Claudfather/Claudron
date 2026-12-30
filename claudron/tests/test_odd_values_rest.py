@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import pytest
@@ -49,3 +50,22 @@ def test_aliases_that_are_not_a_list_no_longer_end_a_check(vault_dir: Path, caps
     (vault_dir / "_shared" / "decisions" / "odd.md").write_text(_note(more="aliases: 5\n"))
     for words in (["validate"], ["doctor"]):
         assert _run(vault_dir, capsys, *words)[0] in (0, 1), words
+
+
+@pytest.mark.parametrize("why", ["shut", "not-utf-8"])
+def test_a_note_that_cannot_be_read_is_named_and_the_others_are_checked(vault_dir: Path, capsys, why: str):
+    notes = vault_dir / "_shared" / "decisions"
+    shut = notes / "a-shut.md"
+    shut.write_bytes(_note().encode() + (b"caf\xe9\n" if why == "not-utf-8" else b""))
+    (notes / "b-wrong.md").write_text(_note("Wrong Kind").replace("type: decision", "type: nonsense"))
+    shut.chmod(0o000 if why == "shut" else 0o644)
+    try:
+        if why == "shut" and os.access(shut, os.R_OK):
+            pytest.skip("this user reads every file")
+        for words in (["validate"], ["validate", str(shut)]):
+            code, said = _run(vault_dir, capsys, *words)
+            assert code == 1 and "a-shut.md" in said and "cannot be read" in said, words
+        assert "b-wrong.md" in _run(vault_dir, capsys, "validate")[1]
+        assert _run(vault_dir, capsys, "doctor")[0] == 1
+    finally:
+        shut.chmod(0o644)

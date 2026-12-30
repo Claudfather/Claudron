@@ -604,6 +604,8 @@ vendor source; support for unobserved events is not promised by this snippet.
   exactly what the engine/bot write paths will accept. The `--json` envelope
   carries structure findings but no per-finding fixability flag; a machine
   consumer derives it from the code (`S1` is the fixable structure code).
+  A note that cannot be read (no permission, or not UTF-8 text) is an `E004`
+  finding that names it, and the other notes are still checked.
 - `sync` / `sync --ff-only` — **the envelope, the exit code and the summary
   line always agree** (#142). A run whose `data.detail` is non-empty (a
   refusal, a failed push, a timeout, a repair the human should know about)
