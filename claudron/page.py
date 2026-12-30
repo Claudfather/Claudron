@@ -13,8 +13,8 @@ from dataclasses import asdict, dataclass, field
 from datetime import date
 
 from .doctor import _PRE_SESSION_TAG
-from .knowledge import _read_note, _relation_targets, build_resolution_index, index_entry, resolve_target, \
-    section_headings
+from .knowledge import _read_note, _relation_targets, build_resolution_index, fenced_lines, index_entry, \
+    resolve_target, section_headings
 from .schema import _as_str_list, has_conflict_markers, is_reviewed, parse_note, trust_class, vocab_value
 from .subjects import _day
 from .vault import Vault, index_files
@@ -31,6 +31,8 @@ _TITLE_MARKS = str.maketrans({c: "\\" + c for c in "\\`*_[]<>|~#&"})
 _LIST = re.compile(r"(?:[-*+]|[0-9]{1,9}[.)]) (?=\S)")
 #: A line that would make a rule, or a heading of the line above it.
 _RULE = re.compile(r"(?:=+|-+|([-*_])[ \t]*(?:\1[ \t]*){2,})[ \t]*")
+#: A link that is all there is on its line, after a list mark or none.
+_ALONE_LINK = re.compile(r"[ \t]*(?:(?:[-*+]|[0-9]{1,9}[.)])[ \t]+)?(\[\[[^\[\]]+\]\])[ \t]*")
 
 
 @dataclass
@@ -150,11 +152,20 @@ def _replacements(notes: list[_Note]) -> dict[str, str | None]:
                      if (hit := resolve_target(name, index)) and hit["path"] != entry["path"]]
             replaced[entry["path"]] = named[0]["path"] if named else "" if successors else None
     for note in sorted(notes, key=lambda n: (n.day or date.min, n.entry["path"]), reverse=True):
-        for name in _relation_targets(note.header.get("supersedes")):
+        for name in _superseded_names(note):
             hit = resolve_target(name, index)
             if hit and hit["path"] != note.entry["path"] and not replaced.get(hit["path"]):
                 replaced[hit["path"]] = note.entry["path"]
     return replaced
+
+
+def _superseded_names(note: _Note) -> list[str]:
+    """What a decision says it replaces: the header's ``supersedes``, and each link that stands alone on a
+    line of its ``## Supersedes`` section. A link inside a sentence names nothing."""
+    lines = _sections(note.body.splitlines()).get("supersedes", "").split("\n")
+    code = fenced_lines(lines)
+    alone = [m[1] for n, line in enumerate(lines) if n not in code and (m := _ALONE_LINK.fullmatch(line))]
+    return _relation_targets(note.header.get("supersedes")) + _relation_targets(alone)
 
 
 def _decision(note: _Note, replacer: str | None, is_replaced: bool, today: date) -> Decision:

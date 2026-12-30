@@ -846,10 +846,12 @@ vendor source; support for unobserved events is not promised by this snippet.
   decisions stand first, newest `created` first (by title within a day; one
   without a readable date last), then `## Replaced`: a decision with `status:
   superseded` or a `superseded_by`, or one that another decision on the page
-  lists in `supersedes`, each with the title of what replaced it. A replacement
-  that is not on the page is not named. A draft (by `status` or `maturity`)
-  stays and says `draft`; a current decision past its `expires` date stays and
-  says since when. Each shows its `description` as a summary, its `## Decision`
+  lists in `supersedes` or links alone on a line of its `## Supersedes` section
+  (a link inside a sentence does not count), each with the title of what
+  replaced it. A replacement that is not on the page is not named. A draft (by
+  `status` or `maturity`) stays and says `draft`; a current decision past its
+  `expires` date stays and says since when. Each shows its `description` as a
+  summary, its `## Decision`
   section (without one, the start of its text) and, beside that section, its
   `## Rationale` or else `## Context`. Each of these is cut at 600 characters,
   with a line naming the note's file. A page holds 40 decisions. Left out and

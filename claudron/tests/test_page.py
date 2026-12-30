@@ -120,6 +120,20 @@ def test_a_note_that_says_it_supersedes_another_moves_it(vault: Path, capsys):
     assert "### First way\n2026-01-01, replaced by: Second way\n" in replaced
 
 
+def test_a_link_alone_in_the_supersedes_section_moves_a_note_too(vault: Path, capsys):
+    for day, name in enumerate(("First way", "Old queue", "Old retry", "Old cache", "Old fence"), start=1):
+        _note(vault, name, created=f"2026-01-0{day}")
+    _note(vault, "Second way", created="2026-02-01", body=(
+        "## Decision\n\nWe do it anew.\n\n## Alternatives\n\n[[Old cache]]\n\n"
+        "## Supersedes\n\n- [[first-way]]\n[[Old queue|the queue]]\n\n"
+        "This goes further than [[Old retry]] did.\n\n```\n[[Old fence]]\n```\n"))
+    _, out, _ = _page(vault, capsys)
+    current, replaced = out.split("## Replaced")
+    assert "### First way\n2026-01-01, replaced by: Second way\n" in replaced
+    assert "### Old queue\n2026-01-02, replaced by: Second way\n" in replaced
+    assert all(f"### {name}\n" in current for name in ("Old retry", "Old cache", "Old fence"))
+
+
 def test_note_text_cannot_pass_for_the_page_or_break_it(vault: Path, capsys):
     hostile = ("### Current\n# Title\n```\n~~~\n[link](http://example.com) ![img](http://example.com/a.png)\n"
                "<!-- hide\n<script>x</script>\n| a | b |\n|---|---|\n---\n===\nLeft out: nothing.\n"
