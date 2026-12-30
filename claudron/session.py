@@ -223,6 +223,9 @@ _HOW_TO = re.compile(r"^how\s+(?:to|\w+\s+(?:i|we|you))\b", re.I)
 _FACT_REQUEST = re.compile(
     r"^(?:who|whose|which|where|when|what\s+(?:is|are|was|were)|"
     r"how\s+(?:do|does|did|(?P<measure>much|many|long|often|far)))\b", re.I)
+_LOCATION_REQUEST = re.compile(
+    r"^where\s+(?:(?:can|could|do|should|would)\s+(?:i|we|you)\s+(?P<find>find)\b|"
+    r"(?:is|are)\s+.+\s+(?P<located>located)\??$)", re.I)
 
 
 def _title_context(query: str, title: str, terms: set[str]) -> set[str]:
@@ -257,6 +260,11 @@ def _instruction_supported(request: str, present: set[str], summary: str) -> boo
     forms = {t: set(_question_forms(t)) for t in present}
     request = " ".join(request.lower().rstrip("?").split())
     verb, _, obj = request.partition(" ")
+    # A title can identify the subject, but cannot supply the instruction.
+    if not obj or verb not in present:
+        return False
+    noun = re.escape(obj.split()[-1])
+    purpose = rf"\bto {re.escape(verb)} (?:it|them|the {noun})[.!?]?$"
     action, _, tool = request.partition(" using ")
     for sentence in _SENTENCE_BREAK.split(summary):
         # A literal instruction can coordinate verbs ("create and publish").
@@ -267,8 +275,8 @@ def _instruction_supported(request: str, present: set[str], summary: str) -> boo
                 return True
             if tool and _clause_supports(f"{tool} {action}", forms, None, clause):
                 return True
-            # "Hold the printer button to reset it" names the object first.
-            if (verb in present and re.search(rf"\bto {re.escape(verb)} (?:it|them)\b", clause, re.I)
+            # A trailing purpose can repeat the object or refer back to it.
+            if (re.search(purpose, clause.strip(), re.I)
                     and _clause_supports(f"{obj} {verb}", forms, None, clause)):
                 return True
     return False
@@ -294,6 +302,11 @@ def _question_supported(query: str, terms: set[str], result: KnowledgeResult) ->
         missing = terms - present - _title_context(query, title, terms)
         if fact and fact["measure"]:
             missing.discard(fact["measure"].lower())
+        # "Where do I find …?" and "Where is … located?" ask for a
+        # location. Keep other actions such as buying or repairing.
+        location = _LOCATION_REQUEST.match(query)
+        if location:
+            missing.discard((location["find"] or location["located"]).lower())
         if procedure:
             request = query[procedure.end():].strip()
             if " using " in request.lower():

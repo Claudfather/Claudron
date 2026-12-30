@@ -229,6 +229,14 @@ def test_question_ignores_tags_alone_but_preserves_exact_names(empty_vault):
      "Could the ferry be late because of strong winds?", "Could the ferry be late because of road construction?"),
     ("Spare lanterns", "Stored in the hall closet.",
      "Where are spare lanterns stored?", "Where are spare lanterns sold?"),
+    ("Spare lanterns", "Spare lanterns are in the hall closet.",
+     "Where do I find spare lanterns?", "Where do I buy spare lanterns?"),
+    ("Spare lanterns", "Spare lanterns are in the hall closet.",
+     "Where are spare lanterns located?", "Where are spare lanterns repaired?"),
+    ("Ticket printer", "Hold the ticket printer's button to reset the printer.",
+     "How do I reset the ticket printer?", "How do I reset the printer button?"),
+    ("Replace backup batteries", "Backup batteries cost ten credits.",
+     "How much do backup batteries cost?", "How do I replace backup batteries?"),
 ])
 def test_strong_question_needs_the_requested_detail(empty_vault, title, summary, supported, unrelated):
     from claudron.knowledge import RECALL_ABSTENTION_FLOOR, lookup
@@ -245,14 +253,12 @@ def test_strong_question_needs_the_requested_detail(empty_vault, title, summary,
     assert not recall(vault, query=unrelated)["notes"]
 
 
-@pytest.mark.parametrize("summary", [
-    "Use the ticket printer to reset the terminal.",
-    "Check the ticket printer and hold the router button to reset it.",
-    "Create an account and publish a draft post.",
+@pytest.mark.parametrize("query,summary", [
+    ("How do I reset the ticket printer?", "Use the ticket printer to reset the terminal."),
+    ("How do I reset the ticket printer?", "Check the ticket printer and hold the router button to reset it."),
+    ("How do I create and publish a draft post?", "Create an account and publish a draft post."),
 ])
-def test_question_does_not_borrow_an_instruction_from_a_different_object(empty_vault, summary):
-    query = ("How do I create and publish a draft post?" if "publish" in summary
-             else "How do I reset the ticket printer?")
+def test_question_does_not_borrow_an_instruction_from_a_different_object(empty_vault, query, summary):
     path = empty_vault / "_shared/knowledge/topic.md"
     path.write_text(f"---\ntitle: Devices\nmaturity: verified\ntags: {json.dumps([query])}\n---\n{summary}\n")
     assert not recall(detect(empty_vault), query=query)["notes"]
