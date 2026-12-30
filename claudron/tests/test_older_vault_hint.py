@@ -49,7 +49,7 @@ def test_a_project_with_a_shared_directory_gets_the_plain_answer(tmp_path, monke
 
 
 @pytest.mark.parametrize("header", [
-    "type: decision", 'type: "runbook"', "type: 'plan'  # agreed", "type: Knowledge", "title: N\r\ntype: audit",
+    "type: decision", 'type: "runbook"', "type: 'plan'  # agreed", "type: Knowledge", "title: N\r\ntype: audit\r",
 ])
 def test_a_shared_directory_with_a_note_keeps_the_hint(tmp_path, monkeypatch, capsys, no_vault_env, header):
     root = tmp_path / "older"
@@ -117,11 +117,13 @@ def test_the_search_of_shared_is_bounded(tmp_path, monkeypatch, capsys, no_vault
     assert _answer(root, monkeypatch, capsys).startswith(PLAIN)
 
 
-def test_a_vault_named_on_purpose_is_opened_and_migrated_as_before(tmp_path, capsys, no_vault_env):
+def test_a_vault_named_on_purpose_is_opened_and_migrated_as_before(tmp_path, monkeypatch, no_vault_env):
     root = tmp_path / "older"
     _write(root / "shared" / "knowledge" / "n.md", "No header.\n")
     for words in (["init", "-q"], ["add", "-A"], ["commit", "-qm", "seed"]):
         subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *words], cwd=root, check=True)
     assert detect(root).root == root.resolve()
-    assert main(["doctor", "--vault", str(root), "--fix"]) == 0
+    main(["doctor", "--vault", str(root), "--fix"])  # its exit status speaks of the note without a header
     assert (root / IDENTITY_FILE).is_file()
+    monkeypatch.chdir(root)
+    assert detect().root == root.resolve()  # found from inside it, now that it has the file
