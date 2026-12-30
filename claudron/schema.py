@@ -30,6 +30,24 @@ class _SchemaLoader(yaml.SafeLoader):
     A value tagged by hand (``!!int no``) still raises: load under :data:`_LOAD_ERRORS`.
     """
 
+    def construct_mapping(self, node, deep=False):
+        found = super().construct_mapping(node, deep=deep)
+        # A title and each alias are what the person wrote: "Yes" and "2026" stay those words.
+        for key, value in node.value:
+            if key.value == "title" and _is_a_word(value):
+                found["title"] = value.value
+            elif key.value == "aliases" and isinstance(value, yaml.SequenceNode):
+                found["aliases"] = [item.value if _is_a_word(item) else self.construct_object(item, deep=True)
+                                    for item in value.value]
+            elif key.value == "aliases" and _is_a_word(value):
+                found["aliases"] = value.value
+        return found
+
+
+def _is_a_word(node) -> bool:
+    """One bare word that YAML reads as something, so not an empty value, a list or a map."""
+    return isinstance(node, yaml.ScalarNode) and node.tag != "tag:yaml.org,2002:null"
+
 
 #: Everything a load can raise: YAML's own error, what a constructor raises for a value tagged by hand
 #: (``!!int no``, ``!!bool maybe``, ``!!timestamp no``), and nesting too deep. Such a header is a broken one.
@@ -39,7 +57,9 @@ _LOAD_ERRORS = (yaml.YAMLError, ValueError, LookupError, AttributeError, Overflo
 def _as_written(construct):
     def constructor(loader, node):
         try:
-            return construct(loader, node)
+            value = construct(loader, node)
+            str(value)  # a long number in base 16, 8 or 2 can be built but not printed
+            return value
         except (ValueError, OverflowError):
             # Only a value YAML itself took for this kind: a hand-written tag stays an error.
             if loader.resolve(yaml.ScalarNode, node.value, (True, False)) != node.tag:
@@ -287,7 +307,7 @@ def claimed_names(mapping: dict) -> list[str]:
     """Lowercased title + aliases a note claims — the name set wikilink
     resolution and dedup both key on. One home (used by write-time dedup
     and validate's W104 collision check)."""
-    names = [mapping.get("title")] + list(mapping.get("aliases") or [])
+    names = [mapping.get("title"), *_as_str_list(mapping.get("aliases"))]
     return [str(n).lower() for n in names if n]
 
 
@@ -620,6 +640,8 @@ def validate_note(
         note_type = None  # type-dependent checks can't run
 
     status = fm.get("status")
+    if isinstance(status, (list, dict, set)):  # no word at all: a status outside the vocabulary
+        status = str(status)
     if note_type and status:
         vocab = STATUS_VOCAB[note_type]
         if status in vocab["legacy"]:
@@ -767,7 +789,11 @@ def validate_path(target: Path, *, strict: bool, vault_root: Path | None = None,
 
     def one(p: Path) -> tuple[list[Finding], dict | None]:
         """Per-file dispatch: conventions budget vs note validation."""
-        text = p.read_text()
+        try:
+            text = p.read_text()
+        except (OSError, UnicodeError) as exc:  # named, and the other notes are still checked
+            why = getattr(exc, "strerror", None) or "it is not UTF-8 text"
+            return [Finding("E004", "error", rel(p), None, None, f"the note cannot be read: {why}")], None
         if has_conflict_markers(text):
             # Name the actual condition — a frontmatter conflict would
             # otherwise misdiagnose as generic E004 and a body-only
