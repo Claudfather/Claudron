@@ -405,6 +405,51 @@ class TestCaptureDedup:
 
 
 class TestCaptureUpdate:
+    @pytest.mark.parametrize("maturity", ["draft", "verified"])
+    def test_update_cannot_silently_drop_a_new_source(self, git_vault, capsys, maturity):
+        original = "https://example.test/original"
+        assert _capture(git_vault, extra=["--source-url", original, "--source-type", "url", "--json"]) == 0
+        note = Path(json.loads(capsys.readouterr().out)["data"]["path"])
+        rel = str(note.relative_to(git_vault))
+        if maturity == "verified":
+            assert main(["--vault", str(git_vault), "promote", rel, "--to", maturity, "--by", "tester"]) == 0
+            capsys.readouterr()
+        before = note.read_bytes()
+        index = git_vault / ".claudron/index.json"
+        cached = index.read_bytes()
+        head = _cgit(git_vault, "rev-parse", "HEAD").stdout
+        update = ["--vault", str(git_vault), "capture", "--update", rel, "--body", "Correction.",
+                  "--asserted-by", "user"]
+        for _ in range(2):
+            assert main([*update, "--source-url", "https://example.test/new", "--source-type", "url", "--json"]) == 2
+            reply = json.loads(capsys.readouterr().out)
+            assert reply["ok"] is False and reply["command"] == "capture"
+            assert [e["code"] for e in reply["errors"]] == ["request"]
+            assert reply["data"]["action"] == "rejected" and reply["data"]["written"] is False
+            assert "--update" in reply["data"]["reason"] and "amend" in reply["data"]["reason"]
+            assert note.read_bytes() == before and index.read_bytes() == cached
+            assert _cgit(git_vault, "rev-parse", "HEAD").stdout == head
+
+        assert main([*update, "--json"]) == 0
+        assert json.loads(capsys.readouterr().out)["data"]["written"] is True
+        fm, body, _ = parse_note(note.read_text())
+        assert body.count("Correction.") == body.count("## Addendum — ") == 1
+        assert (fm["source_url"], fm["source_type"], fm["maturity"]) == (original, "url", maturity)
+
+    @pytest.mark.parametrize("extra", [
+        ["--source-url", "https://example.test/new"], ["--source-url", ""],
+        ["--source-type", "session"], ["--stdin"],
+    ])
+    def test_update_rejects_create_only_inputs(self, vault_dir, capsys, monkeypatch, extra):
+        note = _existing(vault_dir)
+        before = note.read_bytes()
+        monkeypatch.setattr("sys.stdin", io.StringIO('{"source_url": ["bad"]}'))
+        assert main(["--vault", str(vault_dir), "capture", "--update", str(note.relative_to(vault_dir)),
+                     "--body", "Correction.", *extra]) == 2
+        reply = capsys.readouterr()
+        assert not reply.out and extra[0] in reply.err and "--update" in reply.err
+        assert note.read_bytes() == before
+
     def test_update_appends_addendum_and_bumps_updated(self, vault_dir: Path, capsys):
         existing = _existing(vault_dir)
         rel = "_shared/knowledge/retry-strategy.md"
