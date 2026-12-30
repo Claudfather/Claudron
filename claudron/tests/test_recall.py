@@ -211,6 +211,12 @@ def test_question_ignores_tags_alone_but_preserves_exact_names(empty_vault):
      "How do I clean winter boots?", "How do I order winter boots?"),
     ("Solar panels", "The solar panels charge the backup batteries.",
      "How do I charge the backup batteries?", "How do I charge solar panels?"),
+    ("Ticket printer", "Hold the ticket printer's blue button for ten seconds to reset it.",
+     "How do I reset the ticket printer?", "How do I reset the blue button on the ticket printer?"),
+    ("Draft post workflow", "Create and publish a draft post in the editor.",
+     "How do I create and publish a draft post?", "How do I publish and create a draft post?"),
+    ("Studio controller", "The studio controller starts the fan.",
+     "How can I start the fan using the studio controller?", "How can I start the studio controller using the fan?"),
     ("Tent rental", "Tent rental costs ten credits.",
      "How much does tent rental cost?", "How much does tent rental insurance cost?"),
     ("Lobby doors", "The lobby doors open every morning.",
@@ -237,6 +243,19 @@ def test_strong_question_needs_the_requested_detail(empty_vault, title, summary,
     text, sources = render_brief_with_sources(recall(vault, query=supported))
     assert summary in text and sources == [(path, "reviewed")]
     assert not recall(vault, query=unrelated)["notes"]
+
+
+@pytest.mark.parametrize("summary", [
+    "Use the ticket printer to reset the terminal.",
+    "Check the ticket printer and hold the router button to reset it.",
+    "Create an account and publish a draft post.",
+])
+def test_question_does_not_borrow_an_instruction_from_a_different_object(empty_vault, summary):
+    query = ("How do I create and publish a draft post?" if "publish" in summary
+             else "How do I reset the ticket printer?")
+    path = empty_vault / "_shared/knowledge/topic.md"
+    path.write_text(f"---\ntitle: Devices\nmaturity: verified\ntags: {json.dumps([query])}\n---\n{summary}\n")
+    assert not recall(detect(empty_vault), query=query)["notes"]
 
 
 def test_question_cannot_borrow_another_project(empty_vault):

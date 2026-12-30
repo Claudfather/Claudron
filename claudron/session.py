@@ -250,6 +250,30 @@ def _unsupported_detail(query: str, terms: set[str], missing: set[str]) -> bool:
     return words[-1] in missing
 
 
+def _instruction_supported(request: str, present: set[str], summary: str) -> bool:
+    """Keep action and object linked, including when the tool comes first."""
+    if len(present) < 2:
+        return False
+    forms = {t: set(_question_forms(t)) for t in present}
+    request = " ".join(request.lower().rstrip("?").split())
+    verb, _, obj = request.partition(" ")
+    action, _, tool = request.partition(" using ")
+    for sentence in _SENTENCE_BREAK.split(summary):
+        # A literal instruction can coordinate verbs ("create and publish").
+        if " and " in request and re.search(r"\b" + re.escape(request) + r"\b", sentence, re.I):
+            return True
+        for clause in _CLAUSE_BREAK.split(sentence):
+            if _clause_supports(request, forms, None, clause):
+                return True
+            if tool and _clause_supports(f"{tool} {action}", forms, None, clause):
+                return True
+            # "Hold the printer button to reset it" names the object first.
+            if (verb in present and re.search(rf"\bto {re.escape(verb)} (?:it|them)\b", clause, re.I)
+                    and _clause_supports(f"{obj} {verb}", forms, None, clause)):
+                return True
+    return False
+
+
 def _question_supported(query: str, terms: set[str], result: KnowledgeResult) -> bool:
     """A strong topic match can still miss the detail the question asks for."""
     doc = result.doc
@@ -270,17 +294,12 @@ def _question_supported(query: str, terms: set[str], result: KnowledgeResult) ->
         missing = terms - present - _title_context(query, title, terms)
         if fact and fact["measure"]:
             missing.discard(fact["measure"].lower())
-        if missing:
-            return False
-        if not procedure:
-            return True
-        # Don't turn "panels charge batteries" into "charge panels".
-        forms = {t: set(_question_forms(t)) for t in present}
-        return len(present) >= 2 and any(
-            _clause_supports(query, forms, None, clause)
-            for sentence in _SENTENCE_BREAK.split(summary)
-            for clause in _CLAUSE_BREAK.split(sentence)
-        )
+        if procedure:
+            request = query[procedure.end():].strip()
+            if " using " in request.lower():
+                missing.discard("using")
+            return not missing and _instruction_supported(request, present, summary)
+        return not missing
     return not _unsupported_detail(query, terms, terms - _visible_terms(terms, both))
 
 

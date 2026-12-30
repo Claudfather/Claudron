@@ -843,7 +843,9 @@ vendor source; support for unobserved events is not promised by this snippet.
     At or above the score floor, direct requests for facts and instructions
     also need support for the requested details in the current summary
     or a subject phrase shared with the title. For how-to questions,
-    the matched summary terms must appear in order within one clause.
+    recall checks word order within a clause. It also recognizes literal
+    coordinated instructions, a tool named before the action, and a
+    trailing purpose such as "to reset it".
     Other questions can be withheld for an unsupported compound or a
     closing phrase with no supporting words in the title or summary.
     Tags and hidden body text alone cannot supply those details.
