@@ -102,7 +102,11 @@ def _created(vault: Vault, path: str) -> date | None:
     """The day of a note's ``created``, read from the note itself: the index holds ``updated`` only, and no
     check keeps ``updated`` from lying before ``created``. ``None`` when it can't be read."""
     text = _read_note(vault.root / path, vault.root)
-    value = None if text is None else (parse_note(text)[0] or {}).get("created")
+    return _day(None if text is None else (parse_note(text)[0] or {}).get("created"))
+
+
+def _day(value: object) -> date | None:
+    """A date field's day, however YAML read it; ``None`` when it is no date."""
     if isinstance(value, datetime):
         return value.date()
     if isinstance(value, date):

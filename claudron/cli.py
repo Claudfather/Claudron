@@ -64,6 +64,7 @@ from . import ops
 from . import tags as tags_mod
 from .amend import AmendError, AmendResult, amend
 from .runs import RunError, revert_run
+from .page import decisions_page, left_out_words, render as render_page
 from .subjects import created_since, resolve, subjects
 from .session import derive_project, recall, render_brief
 from .sync import SyncError, check, escape_controls, left_behind_line, pull_ff_only, run_git, sync
@@ -627,6 +628,33 @@ def _subjects_since(as_json: bool, vault, note_type: str | None, found: list, si
         print(f"{undated} note{'' if one else 's'} {'has' if one else 'have'} no created date that can be read and "
               f"{'is' if one else 'are'} not in this list (`claudron validate` names {'it' if one else 'them'})",
               file=sys.stderr)
+    return 0
+
+
+def cmd_page(args) -> int:
+    if not args.project:
+        print("page needs a project: --project NAME", file=sys.stderr)
+        return 2
+    since = None
+    if args.since is not None:
+        since = _since_day(args.since)
+        if since is None:
+            print(_SINCE_FORMS, file=sys.stderr)
+            return 2
+    page = decisions_page(_resolve_vault(args), args.project, since=since)
+    listed = page.current or page.replaced
+    if not page.known_project:
+        print(f"no project named {escape_controls(args.project)} in this vault", file=sys.stderr)
+    elif not listed:
+        nothing = f"no decision of project {escape_controls(args.project)} to show"
+        if since:
+            nothing += f", created on {since} or later"
+        left_out = left_out_words(page)
+        print(nothing + (f" (left out: {left_out})" if left_out else ""), file=sys.stderr)
+    if args.json:
+        _emit_json("page", page.as_dict())
+    elif listed:
+        print(render_page(page))
     return 0
 
 
@@ -1892,6 +1920,20 @@ def main(argv=None) -> int:
              "from the day 30 days ago on) or a date (2026-12-01: that day on). The day is the note's created date, "
              "so a draft ratified later stands under the day it was written. Shows only what somebody captured",
     )
+    p_page = sub.add_parser(
+        "page", help="Print one project's decisions as a page of Markdown",
+        description="Print one project's decisions as a page of Markdown: each with its title, date, what was "
+                    "decided and why, the replaced ones under their own heading. Reads only the notes of that "
+                    "project's folder and writes nothing.",
+        parents=[vault_parent, json_parent],
+    )
+    p_page.add_argument("--project", help="The project whose decisions the page holds (required)")
+    p_page.add_argument("--type", choices=("decision",), default="decision", help="What the page lists")
+    p_page.add_argument(
+        "--since", metavar="WHEN",
+        help="Only the decisions created since WHEN. WHEN is days (30d: from the day 30 days ago on) or a date "
+             "(2026-12-01: that day on)",
+    )
     p_resolve = sub.add_parser(
         "resolve", help="Rank candidate subjects for a name (exact, alias, slug, then text)",
         parents=[vault_parent, json_parent],
@@ -2036,6 +2078,7 @@ def main(argv=None) -> int:
         "promote": cmd_promote,
         "subjects": cmd_subjects,
         "tags": cmd_tags,
+        "page": cmd_page,
         "resolve": cmd_resolve,
         "amend": cmd_amend,
         "revert-run": cmd_revert_run,
