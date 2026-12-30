@@ -14,6 +14,207 @@ from claudron.session import BRIEF_TOKEN_BUDGET, derive_project, recall
 from claudron.vault import detect
 
 
+def _travel_vault(root, *, maturity="verified", status="current", body=None):
+    path = root / "_shared/knowledge/packing.md"
+    path.write_text(f"---\ntitle: Travel packing\ntype: knowledge\nmaturity: {maturity}\nstatus: {status}\n---\n"
+                    + (body or "Travel posters shipped in cold weather need tube=Red seals=2.") + "\n")
+    return detect(root)
+
+
+def test_question_uses_one_reviewed_answer_and_keeps_its_source(empty_vault):
+    from claudron.knowledge import lookup
+    from claudron.session import RECALL_ABSTENTION_FLOOR, render_brief_with_sources
+
+    vault = _travel_vault(empty_vault)
+    query = "What do travel posters need in cold weather?"
+    hit, = lookup(query, vault)
+    assert hit.score < RECALL_ABSTENTION_FLOOR
+    data = recall(vault, query=query)
+    text, sources = render_brief_with_sources(data)
+    assert sources == [("_shared/knowledge/packing.md", "reviewed")]
+    assert "tube=Red seals=2" in text
+    assert data["notes"][0]["score"] == hit.score
+    assert not recall(vault, project=query)["notes"]
+    assert not recall(vault, query=query, limit=0)["notes"]
+
+
+@pytest.mark.parametrize("query", [
+    "What do travel posters need in cold storage?",
+    "How many travel posters shipped in cold weather?",
+    "Do travel posters in cold weather need insurance?",
+    "Who shipped travel posters in cold weather?",
+    "Where do travel posters need seals?",
+    "Do travel posters need 9 seals in cold weather?",
+    "Do travel posters need no seals in cold weather?",
+])
+def test_question_with_an_unsupported_detail_abstains(empty_vault, query):
+    assert not recall(_travel_vault(empty_vault), query=query)["notes"]
+
+
+@pytest.mark.parametrize("maturity,status", [("draft", "current"), ("verified", "stale")])
+def test_question_cannot_rescue_draft_or_stale_guidance(empty_vault, maturity, status):
+    vault = _travel_vault(empty_vault, maturity=maturity, status=status)
+    assert not recall(vault, query="What do travel posters need in cold weather?")["notes"]
+
+
+def test_strong_unverified_hit_does_not_decide_between_reviewed_answers(empty_vault):
+    from claudron.knowledge import RECALL_ABSTENTION_FLOOR
+
+    (empty_vault / "_shared/knowledge/draft.md").write_text(
+        "---\ntitle: Draft inventory\nmaturity: draft\ntags: [travel, posters, need, cold, weather]\n---\n"
+        "Unconfirmed inventory.\n")
+    vault = _travel_vault(empty_vault)
+    data = recall(vault, query="What do travel posters need in cold weather?")
+    draft, = data["unverified"]
+    assert draft["score"] >= RECALL_ABSTENTION_FLOOR
+    assert [n["title"] for n in data["notes"]] == ["Travel packing"]
+
+
+def test_question_does_not_mix_corrections_or_choose_between_competing_answers(empty_vault):
+    from claudron.knowledge import build_index
+
+    query = "What do travel posters need in cold weather?"
+    before = "Travel posters shipped in cold weather need tube=Red seals=2."
+    body = before + "\n\n## Addendum — 2026-12-01\n\n---\nTravel posters need a flat box."
+    vault = _travel_vault(empty_vault, body=body)
+    assert not recall(vault, query=query)["notes"]
+    vault = _travel_vault(empty_vault)
+    source = empty_vault / "_shared/knowledge/packing.md"
+    source.with_name("other.md").write_text(source.read_text().replace("Red", "Blue"))
+    build_index(vault)
+    assert not recall(vault, query=query, limit=1)["notes"]
+
+
+def test_question_does_not_reverse_the_role_of_matching_words(empty_vault):
+    path = empty_vault / "_shared/knowledge/power.md"
+    path.write_text("---\ntitle: Backup power\nmaturity: verified\n---\n"
+                    "Backup batteries power porch lights during outages.\n")
+    vault = detect(empty_vault)
+    assert not recall(vault, query="Do porch lights power backup batteries during outages?")["notes"]
+    assert not recall(vault, query="What do porch lights power during outages?")["notes"]
+    assert recall(vault, query="Do backup batteries power porch lights during outages?")["notes"]
+
+
+def test_question_cannot_take_the_action_from_the_title_alone(empty_vault):
+    path = empty_vault / "_shared/knowledge/power.md"
+    path.write_text("---\ntitle: Battery replace policy\nmaturity: verified\n---\n"
+                    "Backup batteries power porch lights during outages.\n")
+    assert not recall(detect(empty_vault), query="How do I replace backup batteries during outages?")["notes"]
+
+
+def test_question_cannot_assemble_an_answer_from_unrelated_sentences(empty_vault):
+    from claudron.knowledge import build_index
+
+    path = empty_vault / "_shared/knowledge/trays.md"
+    original = ("---\ntitle: Canvas transport\nmaturity: verified\n---\n"
+                "A lined tray protects wet canvas during transport.\n")
+    path.write_text(original)
+    vault = detect(empty_vault)
+    query = "What protects wet canvas during transport?"
+    assert recall(vault, query=query)["notes"]
+    path.write_text(original + "\n## Addendum — 2026-12-01\n\n"
+                    "Wet canvas gets stored after transport. A lined tray protects labels during loading.\n")
+    build_index(vault)
+    assert not recall(vault, query=query)["notes"]
+
+
+def test_competing_plural_in_a_second_answer_vetoes_the_fallback(empty_vault):
+    from claudron.knowledge import build_index
+
+    base = empty_vault / "_shared/knowledge"
+    (base / "red.md").write_text("---\ntitle: Travel poster sleeves\nmaturity: verified\n---\n"
+                                 "A red sleeve protects travel posters.\n")
+    query = "What sleeve protects travel posters?"
+    vault = detect(empty_vault)
+    assert recall(vault, query=query)["notes"]
+    (base / "blue.md").write_text("---\ntitle: Packing material guidance\nmaturity: verified\n---\n"
+                                  "Blue sleeves protect travel posters.\n")
+    build_index(vault)
+    assert not recall(vault, query=query)["notes"]
+    # A third result pushes the competing answer outside the rendering
+    # window at limit=1. That must not turn ambiguity into an answer.
+    (base / "inventory.md").write_text("---\ntitle: Travel poster sleeve inventory\nmaturity: verified\n---\n"
+                                       "A sleeve display is near the loading bay.\n")
+    build_index(vault)
+    assert not recall(vault, query=query, limit=1)["notes"]
+    assert not recall(vault, query=query, limit=2)["notes"]
+
+
+@pytest.mark.parametrize("title,body,query", [
+    ("Winter heather logistics", "During winter, keep greenhouse walkways clear of heather pots.",
+     "Could greenhouse walkways be heated during winter?"),
+    ("Restoration and stains", "During restoration, clean stains from floors while maple tables are wrapped.",
+     "Could maple tables be stained during restoration?"),
+    ("Storms and delays", "Festival delays during storms require late seating.",
+     "Could late seating be delayed during storms?"),
+    ("Storms and delays", "Delays in deliveries require late seating during storms.",
+     "Could late seating be delayed during storms?"),
+    ("Canvas transport", "The sleeve protects price labels while wet canvas sits on the loading dock during transport.",
+     "What protects wet canvas during transport?"),
+    ("Restoration and stains", "During restoration, maple tables ship next week while volunteers clean stains off floors.",
+     "Could maple tables be stained during restoration?"),
+    ("Canvas transport", "The sleeve protects price labels, and wet canvas needs a crate during transport.",
+     "What protects wet canvas during transport?"),
+    ("Canvas transport", "The sleeve protects labels when wet canvas arrives during transport.",
+     "What protects wet canvas during transport?"),
+])
+def test_question_rejects_unrelated_prefix_or_misplaced_action(empty_vault, title, body, query):
+    path = empty_vault / "_shared/knowledge/event.md"
+    path.write_text(f"---\ntitle: {title}\nmaturity: verified\n---\n{body}\n")
+    assert not recall(detect(empty_vault), query=query)["notes"]
+
+
+@pytest.mark.parametrize("body", [
+    "Late seating delays during storms require a refund.",
+    "Delays in late seating during storms require a refund.",
+])
+def test_question_supports_a_past_tense_only_with_a_shared_stem(empty_vault, body):
+    path = empty_vault / "_shared/knowledge/event.md"
+    path.write_text(f"---\ntitle: Storms and delays\nmaturity: verified\n---\n{body}\n")
+    vault = detect(empty_vault)
+    query = "Could late seating be delayed during storms?"
+    assert [n["title"] for n in recall(vault, query=query)["notes"]] == ["Storms and delays"]
+    assert not recall(vault, query=query.replace("delayed", "denied"))["notes"]
+
+
+def test_question_supports_a_linked_action_noun(empty_vault):
+    path = empty_vault / "_shared/knowledge/heater.md"
+    path.write_text("---\ntitle: Enclosure repairs\nmaturity: verified\n---\n"
+                    "The enclosure of garden heaters during repairs requires ventilation.\n")
+    query = "Are garden heaters enclosed during repairs?"
+    assert recall(detect(empty_vault), query=query)["notes"]
+    followup = "Are garden heaters enclosed during repairs? Why ventilation?"
+    assert recall(detect(empty_vault), query=followup)["notes"]
+
+
+def test_question_ignores_tags_alone_but_preserves_exact_names(empty_vault):
+    from claudron.knowledge import lookup
+    from claudron.session import RECALL_ABSTENTION_FLOOR
+
+    path = empty_vault / "_shared/knowledge/backdrop.md"
+    path.write_text("---\ntitle: Backdrop colors\nmaturity: verified\ntags: [backdrop, change, angle]\n"
+                    "aliases: ['Where is the color chart?']\n---\nThe paint samples are in the studio.\n")
+    vault = detect(empty_vault)
+    question = "How do I change the backdrop angle?"
+    assert lookup(question, vault)[0].score >= RECALL_ABSTENTION_FLOOR
+    assert not recall(vault, query=question)["notes"]
+    assert recall(vault, query="Where is the color chart?")["notes"]
+    assert recall(vault, query="backdrop change angle")["notes"]
+
+
+def test_question_cannot_borrow_another_project(empty_vault):
+    query = "What do travel posters need in cold weather?"
+    _travel_vault(empty_vault)
+    source = empty_vault / "_shared/knowledge/packing.md"
+    other = empty_vault / "projects/studio"
+    other.mkdir(parents=True)
+    source.rename(other / "packing.md")
+    vault = detect(empty_vault)
+    assert not recall(vault, query=query, project="venue")["notes"]
+    assert not recall(vault, query=query, project="venue", restrict_tiers=True)["notes"]
+    assert recall(vault, project="studio")["notes"]
+
+
 def _widget_notes(vault: Path, count: int = 40) -> None:
     """A note-heavy shared tier — enough to saturate BRIEF_TOKEN_BUDGET."""
     base = vault / "_shared" / "knowledge"

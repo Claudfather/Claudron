@@ -331,8 +331,9 @@ contended: `R-capture-prompt`.
   reads the working tree, so recalling first briefs a second machine on state
   it already superseded. The engine also re-detects the vault after the pull —
   a pull can introduce whole tiers the pre-pull snapshot cannot see.
-- **Recall abstains.** A match below the relevance floor injects nothing.
-  Empty stdout is a valid brief; padding one is worse than skipping it.
+- **Recall abstains.** The implicit project query uses the lookup score floor.
+  An explicit question can also qualify through its visible answer as described
+  under trust-aware reads. Empty stdout is a valid brief.
 - **`sync --push` happens at session end, bounded** (below). An expired push is
   not an error — local commits remain for a later successful SessionEnd push
   or an explicitly configured scheduled/manual sync; there is no retry queue.
@@ -836,6 +837,22 @@ vendor source; support for unobserved events is not promised by this snippet.
     is not shown.
     Project membership and relevance selection both apply lookup's default
     expiry and status exclusions before routing or accounting for notes.
+    For explicit questions with three or more content words, a shared
+    reviewed match normally needs two of those words in its title and
+    current summary together, including at least one in the summary.
+    Exact names and stale warnings keep their usual handling.
+    If every reviewed score is below 50, the leading result alone can
+    qualify when one sentence of its reviewed, current shared summary
+    matches at least three terms and the title corroborates the match.
+    Each question needs its terms in phrase order within a clause.
+    At most one other term can match by a verb
+    stem shared by both fields, including an action noun linked to its
+    subject ("delays in late seating"). Competing reviewed matches can veto this
+    fallback even outside the output limit, including matches on the
+    same plural forms. The JSON `score`
+    remains the original lookup score, which can therefore be below 50.
+    Implicit project recall, membership and the Unverified list keep
+    their usual selection rules.
     Ratified decisions remain eligible, subject to explicit expiry.
     A reviewed note marked `status: stale` remains discoverable. Its brief
     line labels it stale and replaces the summary with a review warning.
@@ -1160,7 +1177,7 @@ snapshot content. Live recall can include hidden Markdown inside note tiers.
 brief, even when an underlying note changed.
 
 Each receipt contains `schema_version` (currently 1) and `renderer_version`
-(currently 7), `engine_version`, full Git `commit`, `project`, `as_of`, `limit`,
+(currently 8), `engine_version`, full Git `commit`, `project`, `as_of`, `limit`,
 `query_sha256` (null without an explicit query), `brief_bytes`,
 `brief_sha256`, and ordered `sources`. Each source is `{path, blob, role}`
 with a vault-relative path, full blob ID, and one of `conventions`,

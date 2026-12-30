@@ -18,7 +18,8 @@ from datetime import date
 from pathlib import Path
 
 from .knowledge import (
-    RECALL_ABSTENTION_FLOOR, KnowledgeDoc, _is_doc_excluded, _is_excluded, fenced_lines, lookup, walk_knowledge_tier,
+    RECALL_ABSTENTION_FLOOR, KnowledgeDoc, KnowledgeResult, _is_doc_excluded, _is_excluded,
+    _terms, _words, fenced_lines, lookup, walk_knowledge_tier,
 )
 from .schema import MATURITY_VALUES, count_tokens, has_conflict_markers, is_reviewed, parse_note, vocab_value
 from .vault import PERSONAL_HUB, Vault, _is_identity_root, is_vault_file, read_vault_text
@@ -107,6 +108,123 @@ def _summary(body: str) -> str:
     room = _SUMMARY_CHARS - len(SUMMARY_CUT_MARK)
     words = re.match(r"(.*\S)\s", line[: room + 1])
     return (words.group(1) if words else line[:room]) + SUMMARY_CUT_MARK
+
+
+_QUESTION_GLUE = frozenset("can could did has have had been being may might should will would just".split())
+_QUESTION_START = re.compile(r"^\s*(how|what|why|where|when|who|which)\s", re.IGNORECASE)
+
+
+def _question_terms(query: str | None) -> set[str]:
+    """Only explicit questions with several content words need a second check."""
+    if not query or not (query.rstrip().endswith("?") or _QUESTION_START.match(query)):
+        return set()
+    terms = set(_terms(query)) - _QUESTION_GLUE
+    return terms if len(terms) >= 3 else set()
+
+
+def _question_forms(term: str) -> tuple[str, ...]:
+    return (term, term + "s", term + "es") if len(term) >= 4 else (term,)
+
+
+def _visible_terms(terms: set[str], words: set[str]) -> set[str]:
+    return {t for t in terms if not words.isdisjoint(_question_forms(t))}
+
+
+def _clause_supports(query: str, forms: dict[str, set[str]], action: str | None, clause: str) -> bool:
+    tokens = _words(clause)
+    if not tokens:
+        return False
+    # A trailing modifier ("in cold weather") can precede the verb in
+    # the answer. Don't let that flexibility swap subject and object.
+    for phrase in re.split(r"\b(?:in|during)\b", query.lower(), maxsplit=1):
+        ordered = [t for t in _words(phrase) if t in forms]
+        # A leading action noun can name its subject explicitly, e.g.
+        # "delays in late seating". Require the link right at the subject.
+        start = int(tokens[0] in {"a", "an", "the"})
+        if (action and action in ordered and len(tokens) > start + 2 and tokens[start] in forms[action]
+                and tokens[start + 1] in {"of", "in"} and tokens[start + 2] in forms[ordered[0]]):
+            ordered.remove(action)
+            ordered.insert(0, action)
+        remaining = iter(tokens)
+        for term in ordered:
+            if not any(w in forms[term] for w in remaining):
+                return False
+    return True
+
+
+_CLAUSE_BREAK = re.compile(r"[,;:—]|\b(?:and|or|but|yet|while|whereas|although|unless|because|though)\b", re.I)
+_CONDITION = re.compile(r"\b(?:if|when)\b", re.I)
+
+
+def _sentence_supports(query: str, terms: set[str], title: set[str], sentence: str) -> bool:
+    """Each question needs its own supporting clause in one visible sentence."""
+    visible = set(_words(sentence))
+    matched = _visible_terms(terms, visible)
+    missing = terms - matched
+    if len(matched) < 3 or len(missing) > 1:
+        return False
+    forms = {t: set(_question_forms(t)) for t in terms}
+    # Allow one shared action word (delayed / delays, enclosed /
+    # enclosure). A prefix alone could also match heated / heather.
+    action = next(iter(missing), None)
+    if action:
+        if not action.endswith("ed") or len(action) < 6:
+            return False
+        stem = action[:-2]
+        forms[action] = title & visible & {stem, stem + "s", stem + "ure", stem + "ures"}
+        if not forms[action]:
+            return False
+    clauses = [_CONDITION.split(c) for c in _CLAUSE_BREAK.split(sentence)]
+    for part in re.split(r"[.!?]+", query):
+        if not terms.intersection(_words(part)):
+            continue
+        # Keep actions and objects together, including on the same side
+        # of a condition ("if" in a question can be "when" in prose).
+        parts = _CONDITION.split(part)
+        if not any(len(parts) == len(c) and all(_clause_supports(q, forms, action, a)
+                                               for q, a in zip(parts, c)) for c in clauses):
+            return False
+    return True
+
+
+def _question_match(query: str, terms: set[str], results: list[KnowledgeResult]) -> KnowledgeResult | None:
+    """One otherwise weak, unambiguous answer backed by the visible guidance."""
+    # Lookup ranks every above-floor reviewed hit ahead of weak answers.
+    # A high-scoring draft belongs in Unverified and cannot decide this.
+    if not results or results[0].score >= RECALL_ABSTENTION_FLOOR:
+        return None
+    # A bag of words cannot settle identity, direction, negation or quantity.
+    words = set(_words(query))
+    if (re.match(r"^\s*(who|whose|where|when|which)\b", query, re.IGNORECASE)
+            or words & {"many", "much", "from", "to", "before", "after", "not", "no", "without", "except"}
+            or any(w.isnumeric() for w in words)):
+        return None
+    best = results[0]
+    doc = best.doc
+    if doc.tier != "shared" or not is_reviewed(doc.maturity) or doc.status == "stale":
+        return None
+    title = set(_words(str(doc.title)))
+    if not terms & title or "## History" in doc.body:
+        return None
+    sentences = re.split(r"(?<=[.!?;])\s+", _summary(doc.body))
+    if not any(_sentence_supports(query, terms, title, s) for s in sentences):
+        return None
+    for other in results[1:]:
+        if is_reviewed(other.doc.maturity) and (
+            other.score >= best.score or len(_visible_terms(terms, set(_words(_summary(other.doc.body))))) >= 3
+        ):
+            return None
+    return best
+
+
+def _question_supported(query: str, terms: set[str], result: KnowledgeResult) -> bool:
+    """Don't answer a long question on a single keyword or hidden text alone."""
+    doc = result.doc
+    title = str(doc.title)
+    if result.match_type == "alias" or title.lower() == query.strip().lower() or doc.status == "stale":
+        return True
+    summary = terms.intersection(_words(_summary(doc.body)))
+    return bool(summary) and len(summary | terms.intersection(_words(title))) >= 2
 
 
 def _entry(doc: KnowledgeDoc, vault: Vault, score: int | None = None) -> dict:
@@ -235,13 +353,22 @@ def recall(
         shared_added = 0
         # The floor and the membership pass drop some matches. For a declared
         # scope, inspect every eligible match to keep the unverified count.
-        for result in lookup(
-            terms, vault, limit=None if restrict_tiers else limit * 2 + len(seen),
+        question = _question_terms(query) if limit > 0 else set()
+        window = None if restrict_tiers else limit * 2 + len(seen)
+        # A smaller output limit must never hide competing answers from
+        # the question check. Keep the usual window for rendering.
+        results = lookup(
+            terms, vault, limit=None if question else window,
             project=project if restrict_tiers else None, fleet=fleet, restrict_tiers=restrict_tiers,
             tier_b=query is not None, as_of=effective_day,
             include_external=True,  # external drafts are routed to their own block, not dropped
-        ):
-            if result.score < RECALL_ABSTENTION_FLOOR:
+        )
+        answer = _question_match(terms, question, results) if question else None
+        for result in results[:window]:
+            if result.score < RECALL_ABSTENTION_FLOOR and result is not answer:
+                continue
+            if (question and result is not answer and result.doc.tier == "shared"
+                    and is_reviewed(result.doc.maturity) and not _question_supported(terms, question, result)):
                 continue
             entry = _entry(result.doc, vault, score=result.score)
             if entry["path"] in seen:
