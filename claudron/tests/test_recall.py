@@ -149,6 +149,14 @@ def test_competing_plural_in_a_second_answer_vetoes_the_fallback(empty_vault):
      "Could late seating be delayed during storms?"),
     ("Storms and delays", "Delays in deliveries require late seating during storms.",
      "Could late seating be delayed during storms?"),
+    ("Canvas transport", "The sleeve protects price labels while wet canvas sits on the loading dock during transport.",
+     "What protects wet canvas during transport?"),
+    ("Restoration and stains", "During restoration, maple tables ship next week while volunteers clean stains off floors.",
+     "Could maple tables be stained during restoration?"),
+    ("Canvas transport", "The sleeve protects price labels, and wet canvas needs a crate during transport.",
+     "What protects wet canvas during transport?"),
+    ("Canvas transport", "The sleeve protects labels when wet canvas arrives during transport.",
+     "What protects wet canvas during transport?"),
 ])
 def test_question_rejects_unrelated_prefix_or_misplaced_action(empty_vault, title, body, query):
     path = empty_vault / "_shared/knowledge/event.md"
@@ -175,6 +183,8 @@ def test_question_supports_a_linked_action_noun(empty_vault):
                     "The enclosure of garden heaters during repairs requires ventilation.\n")
     query = "Are garden heaters enclosed during repairs?"
     assert recall(detect(empty_vault), query=query)["notes"]
+    followup = "Are garden heaters enclosed during repairs? Why ventilation?"
+    assert recall(detect(empty_vault), query=followup)["notes"]
 
 
 def test_question_ignores_tags_alone_but_preserves_exact_names(empty_vault):

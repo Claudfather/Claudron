@@ -130,10 +130,35 @@ def _visible_terms(terms: set[str], words: set[str]) -> set[str]:
     return {t for t in terms if not words.isdisjoint(_question_forms(t))}
 
 
+def _clause_supports(query: str, forms: dict[str, set[str]], action: str | None, clause: str) -> bool:
+    tokens = _words(clause)
+    if not tokens:
+        return False
+    # A trailing modifier ("in cold weather") can precede the verb in
+    # the answer. Don't let that flexibility swap subject and object.
+    for phrase in re.split(r"\b(?:in|during)\b", query.lower(), maxsplit=1):
+        ordered = [t for t in _words(phrase) if t in forms]
+        # A leading action noun can name its subject explicitly, e.g.
+        # "delays in late seating". Require the link right at the subject.
+        start = int(tokens[0] in {"a", "an", "the"})
+        if (action and action in ordered and len(tokens) > start + 2 and tokens[start] in forms[action]
+                and tokens[start + 1] in {"of", "in"} and tokens[start + 2] in forms[ordered[0]]):
+            ordered.remove(action)
+            ordered.insert(0, action)
+        remaining = iter(tokens)
+        for term in ordered:
+            if not any(w in forms[term] for w in remaining):
+                return False
+    return True
+
+
+_CLAUSE_BREAK = re.compile(r"[,;:—]|\b(?:and|or|but|yet|while|whereas|although|unless|because|though)\b", re.I)
+_CONDITION = re.compile(r"\b(?:if|when)\b", re.I)
+
+
 def _sentence_supports(query: str, terms: set[str], title: set[str], sentence: str) -> bool:
-    """Keep the question's word order within each phrase of a single answer."""
-    tokens = _words(sentence)
-    visible = set(tokens)
+    """Each question needs its own supporting clause in one visible sentence."""
+    visible = set(_words(sentence))
     matched = _visible_terms(terms, visible)
     missing = terms - matched
     if len(matched) < 3 or len(missing) > 1:
@@ -149,21 +174,16 @@ def _sentence_supports(query: str, terms: set[str], title: set[str], sentence: s
         forms[action] = title & visible & {stem, stem + "s", stem + "ure", stem + "ures"}
         if not forms[action]:
             return False
-    # A trailing modifier ("in cold weather") can precede the verb in
-    # the answer. Don't let that flexibility swap subject and object.
-    for phrase in re.split(r"\b(?:in|during)\b", query.lower(), maxsplit=1):
-        ordered = [t for t in _words(phrase) if t in terms]
-        # A leading action noun can name its subject explicitly, e.g.
-        # "delays in late seating". Require the link right at the subject.
-        start = int(tokens[0] in {"a", "an", "the"})
-        if (action and action in ordered and len(tokens) > start + 2 and tokens[start] in forms[action]
-                and tokens[start + 1] in {"of", "in"} and tokens[start + 2] in forms[ordered[0]]):
-            ordered.remove(action)
-            ordered.insert(0, action)
-        remaining = iter(tokens)
-        for term in ordered:
-            if not any(w in forms[term] for w in remaining):
-                return False
+    clauses = [_CONDITION.split(c) for c in _CLAUSE_BREAK.split(sentence)]
+    for part in re.split(r"[.!?]+", query):
+        if not terms.intersection(_words(part)):
+            continue
+        # Keep actions and objects together, including on the same side
+        # of a condition ("if" in a question can be "when" in prose).
+        parts = _CONDITION.split(part)
+        if not any(len(parts) == len(c) and all(_clause_supports(q, forms, action, a)
+                                               for q, a in zip(parts, c)) for c in clauses):
+            return False
     return True
 
 
