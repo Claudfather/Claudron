@@ -1,9 +1,9 @@
 """Trust-aware reads (#200 §1): maturity × origin decides what lookup and recall show.
 
-The contract: a reviewed note (verified or canonical) ranks above every other
-note, whatever the score; below those, score orders the unrated notes and the
-authored drafts together, an unrated note first at equal score (#247); an
-authored draft is shown and labelled; an external draft (from the web or a
+Reviewed notes at or above the recall floor rank first. An exact authored
+name precedes weaker reviewed hits. Within each group, score orders unrated
+notes and authored drafts together, unrated first at equal score (#247).
+An authored draft is shown and labelled. An external draft (from the web or a
 session transcript) is withheld from default lookup, ranks after every other
 note when included, and only ever appears in recall's capped Unverified block —
 never among the notes a session treats as context. The fixtures give the drafts
@@ -22,7 +22,7 @@ from claudron.graph import build_graph
 from claudron.knowledge import build_index, lookup
 from claudron.promote import promote
 from claudron.schema import trust_class
-from claudron.session import UNVERIFIED_LIMIT, recall, render_brief
+from claudron.session import RECALL_ABSTENTION_FLOOR, UNVERIFIED_LIMIT, recall, render_brief
 from claudron.vault import IDENTITY_FILE, VAULT_FORMAT, Vault, detect, identity_text, status
 
 from .conftest import _identify
@@ -30,12 +30,13 @@ from .conftest import _identify
 
 def _note(root: Path, stem: str, title: str, *, maturity: str | None = None, source_type: str | None = None,
           source_url: str | None = None, tags: tuple[str, ...] = (), updated: str = "2026-09-01",
-          body: str = "Rate limits reset hourly.") -> None:
+          body: str = "Rate limits reset hourly.", aliases: tuple[str, ...] = ()) -> None:
     fm = [f"title: {json.dumps(title)}", "type: knowledge", "status: current", "owner: tester", f"created: {updated}",
           f"updated: {updated}", f"tags: [{', '.join(tags)}]"]
     fm += [f"maturity: {maturity}"] if maturity else []
     fm += [f"source_type: {source_type}"] if source_type else []
     fm += [f"source_url: {source_url}"] if source_url else []
+    fm += [f"aliases: {json.dumps(aliases)}"] if aliases else []
     (root / "_shared" / "knowledge" / f"{stem}.md").write_text("---\n" + "\n".join(fm) + f"\n---\n\n{body}\n")
 
 
@@ -121,7 +122,49 @@ def _ranked(vault, **kw) -> list[str]:
     return _titles(lookup("retry budget", vault, limit=10, **kw))
 
 
-def test_verified_and_canonical_rank_above_every_other_note(ranked):
+@pytest.mark.parametrize("query,kind", [
+    ("  portal mail delivery routing  ", "title"),
+    ("PORTAL BILLING NOTICE DELIVERY", "alias"),
+])
+@pytest.mark.parametrize("maturity", ["draft", None])
+def test_exact_name_survives_weak_reviewed_matches(vault, query, kind, maturity):
+    # More weak matches than the bounded lookup and recall windows can hold.
+    for i in range(6):
+        _note(vault.root, f"weak-{i}", f"Portal history {i}", maturity="verified")
+    title = "Portal mail delivery routing"
+    _note(vault.root, "target", title, aliases=("Portal billing notice delivery",),
+          maturity=maturity, body="An unreviewed suggestion.")
+    build_index(vault)
+
+    hit, = lookup(query, vault, limit=1)
+    assert (hit.doc.title, hit.match_type) == (title, kind)
+    data = recall(vault, query=query, limit=1)
+    assert data["notes"] == []
+    assert [row["title"] for row in data["unverified"]] == [title]
+    assert "An unreviewed suggestion." not in render_brief(data)
+
+
+def test_fuzzy_title_still_ranks_after_weak_reviewed_match(vault):
+    _note(vault.root, "history", "Portal history", maturity="canonical")
+    _note(vault.root, "mail", "Portal mail delivery routing", maturity="draft")
+    build_index(vault)
+    assert _titles(lookup("portal mail delivery", vault)) == ["Portal history", "Portal mail delivery routing"]
+
+
+def test_exact_name_yields_at_the_floor_and_external_stays_last(vault):
+    query = "Portal mail delivery"
+    _note(vault.root, "floor", "Delivery via portal mail", maturity="verified")
+    _note(vault.root, "history", "Portal history", maturity="canonical")
+    _note(vault.root, "target", query, maturity="draft")
+    _note(vault.root, "outside", query, maturity="draft", source_type="session", source_url="session:test:1")
+    build_index(vault)
+    hits = lookup(query, vault, include_external=True)
+    assert hits[0].score == RECALL_ABSTENTION_FLOOR
+    assert [h.doc.source_path.stem for h in hits] == ["floor", "target", "history", "outside"]
+    assert lookup(query, vault) == hits[:-1]
+
+
+def test_relevant_verified_and_canonical_notes_rank_before_exact_drafts(ranked):
     """What a person reviewed stays first, though the capture outscores it (#247)."""
     assert _ranked(ranked)[:2] == ["Retry budget defaults", "Retry budget for the gateway"]  # canonical first at a tie
 

@@ -116,7 +116,22 @@ def test_addendum_changes_the_snapshot_brief(repo):
     commit(repo)
     result = receipt(repo, compare_to=before)
     assert result["comparison"]["changed"] is True
-    assert result["snapshot"]["renderer_version"] == 3
+
+
+def test_exact_draft_keeps_its_unverified_source_after_weak_matches_are_promoted(repo):
+    query = "Portal mail delivery routing"
+    target = "_shared/knowledge/target.md"
+    put(repo, target, note(query, maturity="draft"))
+    for maturity in ("draft", "verified"):
+        for i in range(6):
+            put(repo, f"_shared/knowledge/history-{i}.md", note(f"Portal history {i}", maturity=maturity))
+        commit(repo)
+    result = receipt(repo, query=query, limit=1, compare_to="HEAD~1")
+    assert result["snapshot"]["renderer_version"] == 6
+    assert result["comparison"]["changed"] is False
+    assert result["snapshot"]["sources"] == [
+        {"path": target, "blob": git(repo, "rev-parse", f"HEAD:{target}"), "role": "unverified"},
+    ]
 
 
 def test_nested_scaffold_symlink_and_review_roles(repo):
