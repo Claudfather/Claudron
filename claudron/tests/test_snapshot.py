@@ -113,9 +113,12 @@ def test_addendum_changes_the_snapshot_brief(repo):
     put(repo, PROJECT_NOTE, note("Venue", "Room A."))
     before = commit(repo)
     put(repo, PROJECT_NOTE, note("Venue", "Room A.\n\n## Addendum — 2026-11-30\n\nRoom B."))
-    commit(repo)
+    corrected = commit(repo)
     result = receipt(repo, compare_to=before)
     assert result["comparison"]["changed"] is True
+    put(repo, PROJECT_NOTE, note("Venue", "Room A.\n\n## Addendum — 2026-11-30\n\n---\n\nRoom B."))
+    commit(repo)
+    assert receipt(repo, compare_to=corrected)["comparison"]["changed"] is False
 
 
 def test_exact_draft_keeps_its_unverified_source_after_weak_matches_are_promoted(repo):
@@ -127,7 +130,7 @@ def test_exact_draft_keeps_its_unverified_source_after_weak_matches_are_promoted
             put(repo, f"_shared/knowledge/history-{i}.md", note(f"Portal history {i}", maturity=maturity))
         commit(repo)
     result = receipt(repo, query=query, limit=1, compare_to="HEAD~1")
-    assert result["snapshot"]["renderer_version"] == 6
+    assert result["snapshot"]["renderer_version"] == 7
     assert result["comparison"]["changed"] is False
     assert result["snapshot"]["sources"] == [
         {"path": target, "blob": git(repo, "rev-parse", f"HEAD:{target}"), "role": "unverified"},

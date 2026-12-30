@@ -1011,9 +1011,10 @@ vendor source; support for unobserved events is not promised by this snippet.
     the flag and the `--stdin` key alike; anything else is a usage error
     (exit 2). **A consumer must not fold provenance into a body
     line** — a `Source:` line can displace the note's summary.
-    Recall uses the first nonblank, non-heading line outside fenced code
-    in the last `## Addendum — YYYY-MM-DD` with such a line. The update
-    may have its own headings. The next dated addendum or `## History`
+    Recall uses the first line of text in the last `## Addendum — YYYY-MM-DD`
+    that has one. It skips blank lines, headings, fenced code and Markdown
+    dividers (three or more of the same `-`, `*` or `_` marker, optionally
+    spaced apart). The next dated addendum or `## History`
     ends it. File order decides even when dates repeat. Without a qualifying addendum
     it uses the first substantive body line as before. A summary is at most
     140 characters: a longer line is cut after its last whole word that fits
@@ -1099,7 +1100,7 @@ snapshot content. Live recall can include hidden Markdown inside note tiers.
 brief, even when an underlying note changed.
 
 Each receipt contains `schema_version` (currently 1) and `renderer_version`
-(currently 6), `engine_version`, full Git `commit`, `project`, `as_of`, `limit`,
+(currently 7), `engine_version`, full Git `commit`, `project`, `as_of`, `limit`,
 `query_sha256` (null without an explicit query), `brief_bytes`,
 `brief_sha256`, and ordered `sources`. Each source is `{path, blob, role}`
 with a vault-relative path, full blob ID, and one of `conventions`,
