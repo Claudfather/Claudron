@@ -230,7 +230,8 @@ def vault_format(vault: Vault) -> int:
     when it has none (or it cannot be read as an int)."""
     ident = _read_identity(vault)
     fmt = (ident or {}).get("claudron")
-    return fmt if isinstance(fmt, int) and not isinstance(fmt, bool) else 0
+    # A number too long to print (thousands of digits) is no format either.
+    return fmt if isinstance(fmt, int) and not isinstance(fmt, bool) and fmt.bit_length() < 64 else 0
 
 
 def _record_format(vault: Vault, fmt: int) -> Path | None:

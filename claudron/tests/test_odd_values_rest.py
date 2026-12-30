@@ -117,3 +117,9 @@ def test_a_number_too_long_to_print_stays_the_words_written(vault_dir: Path, cap
     (vault_dir / "_shared" / "decisions" / "odd.md").write_text(text)
     for words in (["status"], ["subjects"], ["validate"], ["doctor"]):
         assert _run(vault_dir, capsys, *words)[0] in (0, 1), words
+
+
+def test_a_format_too_long_to_print_reads_as_no_readable_one(vault_dir: Path, capsys):
+    (vault_dir / IDENTITY_FILE).write_text("claudron: 0x" + "f" * 6000 + "\n")
+    code, said = _run(vault_dir, capsys, "doctor")
+    assert code == 1 and "D007" in said
