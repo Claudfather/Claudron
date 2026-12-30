@@ -32,8 +32,10 @@ _TITLE_MARKS = str.maketrans({c: "\\" + c for c in "\\`*_[]<>|~#&"})
 _LIST = re.compile(r"(?:[-*+]|[0-9]{1,9}[.)]) +(?=\S)")
 #: A line that would make a rule, or of the line above it a heading or a table.
 _RULE = re.compile(r"(?:=+|:?-+:?|([-*_])[ \t]*(?:\1[ \t]*){2,})[ \t]*")
-#: Characters that show nothing, though they are no control characters.
-_SHOWS_NOTHING = frozenset({0x115F, 0x1160, 0x3164, 0xFFA0, *range(0xE0100, 0xE01F0)})
+#: Characters that show nothing, though they are no control characters. The few
+#: that a script or an emoji needs are not among them.
+_SHOWS_NOTHING = frozenset({0x034F, 0x115F, 0x1160, 0x17B4, 0x17B5, 0x2800, 0x3164, 0xFFA0,
+                            *range(0xFE00, 0xFE0E), *range(0xE0100, 0xE01F0)})
 #: The statuses that the page has its own way to show.
 _STATUSES = STATUS_VOCAB["decision"]["canonical"]
 #: A link that is all there is on its line, after a list mark or none.

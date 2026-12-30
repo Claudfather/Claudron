@@ -140,8 +140,10 @@ def test_note_text_cannot_pass_for_the_page_or_break_it(vault: Path, capsys):
                "bell\x07 esc\x1b[2J back\u202eward\rafter\u2028more\n- a list\n* starred\n")
     hostile += ("- # one\n1. # two\n- - # three\n-   # four\n-\t# five\n1. ---\n+ ---\n"
                 "below\n:-:\n:--\n-:\n&#x202e; &lt;b&gt;\n**Why:** not the page's\n")
-    unseen = "".join(map(chr, (0x115F, 0x1160, 0x3164, 0xFFA0, 0xE0100, 0xE01EF)))
-    hostile += f"fill{unseen}ed{chr(0xFE0F)}\n"
+    unseen = "".join(map(chr, (0x034F, 0x115F, 0x1160, 0x17B4, 0x17B5, 0x2800, 0x3164, 0xFE00, 0xFE0D, 0xFFA0,
+                               0xE0100, 0xE01EF)))
+    kept = "".join(map(chr, (0x180B, 0xFE0E, 0xFE0F)))
+    hostile += f"fill{unseen}ed{kept}\n"
     _note(vault, "Hostile", f"## Decision\n\n{hostile}",
           title="A\n## Replaced [x](y) <b> \u202e", description="# Loud\n## Current")
     _, out, _ = _page(vault, capsys)
@@ -159,7 +161,7 @@ def test_note_text_cannot_pass_for_the_page_or_break_it(vault: Path, capsys):
     assert ("> - \\# one\n> 1. \\# two\n> - - \\# three\n> -   \\# four\n> -   \\# five\n"
             "> 1. \\---\n> + \\---\n> below\n> \\:-:\n> \\:--\n> \\-:\n") in out
     assert "> \\&#x202e; \\&lt;b\\&gt;\n> \\*\\*Why:\\*\\* not the page's\n" in out
-    assert f"> filled{chr(0xFE0F)}\n" in out and not set(out) & set(unseen)
+    assert f"> filled{kept}\n" in out and not set(out) & set(unseen)
     assert "Cut here" not in out
     assert out.endswith("\nLeft out: nothing.\n")
 

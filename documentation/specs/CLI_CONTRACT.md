@@ -879,9 +879,10 @@ vendor source; support for unobserved events is not promised by this snippet.
   merge conflict or cannot be read, whatever their type; with `--since`,
   decisions with no readable `created`; and those over 40. A note's text is
   quoted, its Markdown marks escaped, its control characters dropped and
-  characters that show nothing left out, so it starts no heading, fence, link or
-  table of its own; a bare web or mail address, and in a GitHub comment also
-  `@name` and `#number`, still becomes a link. `WHEN` is as for
+  characters that show nothing left out, except the few that a script or an emoji
+  needs, so it starts no heading, fence, link or table of its own; a bare web or
+  mail address, and in a GitHub comment also `@name` and `#number`, still becomes
+  a link. `WHEN` is as for
   `subjects --since`. No `--project`, or a `--since` in another form, exits 2; an
   unknown project, or no decision to show, says so on stderr, prints no page and
   exits 0. `--json` `data` is `{project, known_project, type, since, current,
