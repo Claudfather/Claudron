@@ -66,7 +66,7 @@ from .amend import AmendError, AmendResult, amend
 from .runs import RunError, revert_run
 from .page import decisions_page, left_out_words, render as render_page
 from .subjects import created_since, resolve, subjects
-from .session import derive_project, recall, render_brief
+from .session import _summary, derive_project, recall, render_brief
 from .sync import SyncError, check, escape_controls, left_behind_line, pull_ff_only, run_git, sync
 
 
@@ -401,6 +401,10 @@ _TRUST_LABEL = {"draft": "  (draft)", "external": "  (unverified draft)"}
 
 
 def cmd_lookup(args) -> int:
+    choosing = args.choices or args.select is not None
+    if choosing and (args.limit < 1 or args.include_archived or args.include_expired or args.include_external):
+        print("--choices and --select require a positive --limit and no --include-* options", file=sys.stderr)
+        return 2
     vault = _resolve_vault(args)
     query = " ".join(args.query)
     results = lookup(
@@ -408,15 +412,27 @@ def cmd_lookup(args) -> int:
         vault,
         project=args.project,
         fleet=args.fleet,
+        restrict_tiers=choosing,
         limit=args.limit,
         include_archived=args.include_archived,
         include_expired=args.include_expired,
         include_external=args.include_external,
     )
 
+    if choosing:
+        # Recheck the same ranked window. A selection is an identifier in the
+        # results, never a path to open or a title to search a second time.
+        results = [
+            r for r in results
+            if r.doc.previewable
+            and (args.select is None or str(r.doc.source_path.relative_to(vault.root)) == args.select)
+        ]
+
     if not results:
         if args.json:
             _emit_json("lookup", {"query": query, "results": []})
+        elif args.select is not None:
+            print("Selected source is unavailable. Run lookup --choices again.", file=sys.stderr)
         else:
             print(f"no results for '{query}'", file=sys.stderr)
         return 0
@@ -437,6 +453,7 @@ def cmd_lookup(args) -> int:
                         "maturity": r.doc.maturity,
                         "trust": r.doc.trust,
                         "trusted": r.doc.trusted,
+                        **({"summary": _summary(r.doc.body)} if args.select is not None else {}),
                     }
                     for r in results
                 ],
@@ -448,7 +465,10 @@ def cmd_lookup(args) -> int:
         rel = r.doc.source_path.relative_to(vault.root)
         tags = f"  [{', '.join(r.doc.tags)}]" if r.doc.tags else ""
         label = _TRUST_LABEL.get(r.doc.trust, "")
-        print(f"  [{r.score:3d}] {r.doc.title:<40s} {rel}{tags}{label}")
+        line = f"  [{r.score:3d}] {r.doc.title:<40s} {rel}{tags}{label}"
+        print(escape_controls(line) if choosing else line)
+        if args.select is not None:
+            print("  " + escape_controls(_summary(r.doc.body)))
     return 0
 
 
@@ -1856,8 +1876,16 @@ def main(argv=None) -> int:
         "lookup", help="Search vault knowledge", parents=[vault_parent, json_parent]
     )
     p_lookup.add_argument("query", nargs="+", help="Search terms")
-    p_lookup.add_argument("--project", help="Project bucket for fallback full-text search")
-    p_lookup.add_argument("--fleet", help="Fleet bucket for fallback full-text search")
+    p_lookup.add_argument(
+        "--choices", action="store_true",
+        help="List reviewed, current matches in shared and named tiers. Increase --limit to see more.",
+    )
+    p_lookup.add_argument(
+        "--select", metavar="PATH",
+        help="Preview one exact vault-relative path from --choices using the same query, scope and limit",
+    )
+    p_lookup.add_argument("--project", help="Project for full-text fallback or scoped choices")
+    p_lookup.add_argument("--fleet", help="Fleet for full-text fallback or scoped choices")
     p_lookup.add_argument(
         "--limit", type=int, default=5, help="Max results (default: 5)"
     )
@@ -1872,7 +1900,7 @@ def main(argv=None) -> int:
     p_lookup.add_argument(
         "--include-external", action="store_true",
         help="Include unreviewed drafts from the web or a session transcript "
-             "(withheld by default; authored drafts are always included)",
+             "(ordinary lookup includes authored drafts by default)",
     )
 
     sub.add_parser(
