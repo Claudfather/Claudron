@@ -610,6 +610,30 @@ class TestPerTierLimit:
 class TestSummary:
     """A note's one-line summary (#172): at most 140 characters, cut after a whole word, marked."""
 
+    def test_last_substantive_addendum_in_file_order(self):
+        from claudron.session import _summary
+
+        heading = "\n\n## Addendum — 2026-11-01\n\n"
+        body = "Original." + heading + "First." + heading + "Second.\nMore detail."
+        assert _summary(body) == "Second."
+        assert _summary(body + heading + "\n## History\nRetired.") == "Second."
+        assert _summary(body + "\n```md" + heading + "Example.\n```") == "Second."
+        assert _summary(body + heading + "~~~\nExample.\n~~~\nNew fact.") == "New fact."
+        assert _summary("Original.\n## Addendum — proposal\nExample.") == "Original."
+
+    def test_stale_note_keeps_its_status_and_path_without_competing_with_current_guidance(self, empty_vault):
+        from claudron.session import render_brief
+
+        for name, status, body in (("old", "stale", "Use room A."), ("new", "current", "Use room B.")):
+            (empty_vault / "_shared/knowledge" / f"{name}.md").write_text(
+                f"---\ntitle: Venue {name}\ntype: knowledge\nmaturity: verified\nstatus: {status}\n---\n{body}\n"
+            )
+        data = recall(detect(empty_vault), query="Venue")
+        brief = render_brief(data)
+        assert "Use room B." in brief and "Use room A." not in brief
+        assert "stale" in brief and "_shared/knowledge/old.md" in brief
+        assert {n["status"]: n["summary"] for n in data["notes"]} == {"stale": "Use room A.", "current": "Use room B."}
+
     def test_a_long_line_is_cut_after_a_whole_word_and_marked(self):
         from claudron.session import SUMMARY_CUT_MARK, _summary
 

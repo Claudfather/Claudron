@@ -4,11 +4,13 @@
 
 ### Upgrading
 
+- Snapshot receipts now use renderer version 3 with the same receipt schema. Compare digests from the same renderer or regenerate baselines for notes with addenda or stale status.
 - Notes reached through a symbolic link inside the vault leave search and briefs (#289): a linked note, and every note in a linked hub, tier, project, team or other folder. A linked `CONVENTIONS.md`, `me.md` or `TAGS.yaml` counts as absent. To look before you update, run `find -H VAULT -type l -not -path '*/runtime/*' -not -path '*/.git/*'` with the path of your vault. To keep such a note, put the file itself in the vault. Afterwards `doctor` counts the links that keep something out and names the first (`D011`). A vault chosen through a link works as before.
 - `capture --update` now exits 2 if given `--source-url`, `--source-type` or `--stdin` (#55). Earlier versions could append the body while silently discarding those inputs. Addenda keep the note’s original source. Capture a separate note for a new source or use `amend --stdin` for a fact with its own evidence.
 
 ### Fixed
 
+- Recall summarizes the last dated capture addendum with text, including same-day corrections (#176). A changed brief reaches resumed sessions once. Reviewed notes marked stale show a warning in place of their guidance.
 - Lookup, recall and its briefs, `related`, `links`, `graph`, `subjects`, `status`, whole-vault `validate` and `doctor` read only regular files in the vault itself (#289), as `review`, `capture` and `amend` already do. A row of an older index that leads elsewhere is dropped at the first read. `doctor --fix` and `init --adopt` no longer write into a linked note either.
 - A link without a target no longer ends `validate` and `doctor` in an error, and no longer makes every recall refresh the index (#289).
 

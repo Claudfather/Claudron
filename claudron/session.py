@@ -75,19 +75,39 @@ def derive_project(cwd: Path | None = None, *, vault_root: Path | None = None) -
     return start.name
 
 
+def _summary_line(body: str) -> str:
+    """Prefer the last capture addendum with prose. Same-day updates share a heading."""
+    lines = body.splitlines()
+    if "## Addendum — " in body:
+        from .knowledge import section_headings
+
+        end = len(lines)
+        for start, name in reversed(section_headings(lines)):
+            # An update can start with its own Markdown headings. History is
+            # reserved for superseded facts and must never supply an update.
+            if name == "History":
+                end = start
+                continue
+            if not re.fullmatch(r"Addendum — [0-9]{4}-[0-9]{2}-[0-9]{2}", name):
+                continue
+            section = lines[start + 1:end]
+            fenced = fenced_lines(section)
+            for n, line in enumerate(section):
+                line = line.strip()
+                if n not in fenced and line and not line.startswith("#"):
+                    return line
+            end = start
+    return next((line.strip() for line in lines if line.strip() and not line.lstrip().startswith("#")), "")
+
+
 def _summary(body: str) -> str:
-    """First substantive body line, at most ``_SUMMARY_CHARS`` long: the one-line summary the
-    brief shows per note. A longer line is cut after the last whole word that fits and ends in
-    :data:`SUMMARY_CUT_MARK`; one word longer than that is cut inside it, marked the same."""
-    for line in body.splitlines():
-        line = line.strip()
-        if line and not line.startswith("#"):
-            if len(line) <= _SUMMARY_CHARS:
-                return line
-            room = _SUMMARY_CHARS - len(SUMMARY_CUT_MARK)
-            words = re.match(r"(.*\S)\s", line[: room + 1])
-            return (words.group(1) if words else line[:room]) + SUMMARY_CUT_MARK
-    return ""
+    """Cut the summary after the last whole word that fits, marking any cut."""
+    line = _summary_line(body)
+    if len(line) <= _SUMMARY_CHARS:
+        return line
+    room = _SUMMARY_CHARS - len(SUMMARY_CUT_MARK)
+    words = re.match(r"(.*\S)\s", line[: room + 1])
+    return (words.group(1) if words else line[:room]) + SUMMARY_CUT_MARK
 
 
 def _entry(doc: KnowledgeDoc, vault: Vault, score: int | None = None) -> dict:
@@ -387,6 +407,9 @@ def render_brief_with_sources(
             qualifier = note["type"] or "note"
             if note["maturity"]:
                 qualifier += f", {vocab_value(note['maturity'])}"
+            if note.get("status") == "stale":
+                qualifier += ", stale"
+                note["summary"] = "Review before use."
             line = (
                 f"- **{note['title']}** ({qualifier}) — "
                 f"{note['summary']} `{note['path']}`"
