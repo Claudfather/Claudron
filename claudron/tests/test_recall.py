@@ -82,6 +82,13 @@ def test_question_does_not_reverse_the_role_of_matching_words(empty_vault):
     assert recall(vault, query="Do backup batteries power porch lights during outages?")["notes"]
 
 
+def test_question_cannot_take_the_action_from_the_title_alone(empty_vault):
+    path = empty_vault / "_shared/knowledge/power.md"
+    path.write_text("---\ntitle: Battery replace policy\nmaturity: verified\n---\n"
+                    "Backup batteries power porch lights during outages.\n")
+    assert not recall(detect(empty_vault), query="How do I replace backup batteries during outages?")["notes"]
+
+
 def test_question_cannot_assemble_an_answer_from_unrelated_sentences(empty_vault):
     from claudron.knowledge import build_index
 
@@ -111,6 +118,13 @@ def test_competing_plural_in_a_second_answer_vetoes_the_fallback(empty_vault):
                                   "Blue sleeves protect travel posters.\n")
     build_index(vault)
     assert not recall(vault, query=query)["notes"]
+    # A third result pushes the competing answer outside the rendering
+    # window at limit=1. That must not turn ambiguity into an answer.
+    (base / "inventory.md").write_text("---\ntitle: Travel poster sleeve inventory\nmaturity: verified\n---\n"
+                                       "A sleeve display is near the loading bay.\n")
+    build_index(vault)
+    assert not recall(vault, query=query, limit=1)["notes"]
+    assert not recall(vault, query=query, limit=2)["notes"]
 
 
 def test_question_supports_a_past_tense_only_with_a_shared_stem(empty_vault):

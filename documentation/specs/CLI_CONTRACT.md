@@ -844,10 +844,10 @@ vendor source; support for unobserved events is not promised by this snippet.
     If every returned score is below 50, the leading result alone can
     qualify when one sentence of its reviewed, current shared summary
     matches at least three terms in phrase order and the title
-    corroborates the match. At most one other
-    term can come from the title or a verb stem shared by both fields.
-    Competing reviewed matches can veto this fallback, including
-    matches on the same plural forms. The JSON `score`
+    corroborates the match. At most one other term can match by a verb
+    stem shared by both fields. Competing reviewed matches can veto this
+    fallback even outside the output limit, including matches on the
+    same plural forms. The JSON `score`
     remains the original lookup score, which can therefore be below 50.
     Implicit project recall, membership and the Unverified list keep
     their usual selection rules.

@@ -137,9 +137,9 @@ def _sentence_supports(query: str, terms: set[str], title: set[str], sentence: s
     matched = _visible_terms(terms, visible)
     if len(matched) < 3 or len(terms - matched) > 1:
         return False
-    # The lone remaining term must appear in the title or share a verb
-    # stem with a word repeated in both fields (e.g. delayed / delays).
-    for term in terms - matched - title:
+    # Even a title match needs visible support. Allow one verb stem
+    # repeated in both fields (e.g. delayed / delays).
+    for term in terms - matched:
         if not (term.endswith("ed") and len(term) >= 6 and any(w.startswith(term[:-2]) for w in title & visible)):
             return False
     # A trailing modifier ("in cold weather") can precede the verb in
@@ -316,15 +316,18 @@ def recall(
         shared_added = 0
         # The floor and the membership pass drop some matches. For a declared
         # scope, inspect every eligible match to keep the unverified count.
+        question = _question_terms(query) if limit > 0 else set()
+        window = None if restrict_tiers else limit * 2 + len(seen)
+        # A smaller output limit must never hide competing answers from
+        # the question check. Keep the usual window for rendering.
         results = lookup(
-            terms, vault, limit=None if restrict_tiers else limit * 2 + len(seen),
+            terms, vault, limit=None if question else window,
             project=project if restrict_tiers else None, fleet=fleet, restrict_tiers=restrict_tiers,
             tier_b=query is not None, as_of=effective_day,
             include_external=True,  # external drafts are routed to their own block, not dropped
         )
-        question = _question_terms(query)
-        answer = _question_match(terms, question, results) if question and limit > 0 else None
-        for result in results:
+        answer = _question_match(terms, question, results) if question else None
+        for result in results[:window]:
             if result.score < RECALL_ABSTENTION_FLOOR and result is not answer:
                 continue
             if (question and result is not answer and result.doc.tier == "shared"
