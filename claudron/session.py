@@ -221,7 +221,7 @@ def _question_match(query: str, terms: set[str], results: list[KnowledgeResult])
 
 _HOW_TO = re.compile(r"^how\s+(?:to|\w+\s+(?:i|we|you))\b", re.I)
 _EVENT_QUESTION = re.compile(r"^(?:why\s+)?(?:did|is|are|was|were)\s+", re.I)
-_TIME_CLAUSE = re.compile(r"\b(?:before|after|while)\s+(\w+ing)\s+([^,;:.!?]+)", re.I)
+_TIME_CLAUSE = re.compile(r"\b(?P<order>before|after|while)\s+(?P<action>\w+ing)\s+(?P<object>[^,;:.!?]+)", re.I)
 _FACT_REQUEST = re.compile(
     r"^(?:who|whose|which|where|when|what\s+(?:is|are|was|were)|"
     r"how\s+(?:do|does|did|(?P<measure>much|many|long|often|far)))\b", re.I)
@@ -312,6 +312,21 @@ def _matches_past_action(verb: str, words: set[str]) -> bool:
     return False
 
 
+def _swapped_sequence(details: list[str], order: str, main: list[str]) -> bool:
+    """Check for swapped objects only when the question keeps the same time word."""
+    # Reversing "before" to "after" can describe the same events.
+    if order == "while" or len(details) < 3 or details[1] != order or not details[0].endswith("ed"):
+        return False
+    verb, _, *others = details
+    # Bind the requested action to the other object, in either voice.
+    for left, link, right in zip(main, main[1:], main[2:]):
+        if link in {"the", "each", "every"} and right in others and _matches_past_action(verb, {left}):
+            return True
+        if link in {"was", "were", "is", "are"} and left in others and _matches_past_action(verb, {right}):
+            return True
+    return False
+
+
 def _isolated_subject(query: str, terms: set[str], summary: str, visible: set[str]) -> bool:
     """Don't assign the main action to an object of a different action."""
     event = _EVENT_QUESTION.match(query)
@@ -320,26 +335,31 @@ def _isolated_subject(query: str, terms: set[str], summary: str, visible: set[st
     # An explicit sequence can span both actions, including in reverse order.
     # "After each" additionally asks for evidence of a recurring event.
     frequency = {"each", "every"}
-    if terms & {"before", "after", "while"} and (not terms & frequency or visible & frequency):
+    sequence = bool(terms & {"before", "after", "while"} and (not terms & frequency or visible & frequency))
+    if sequence and _SENTENCE_BREAK.search(summary):
         return False
     # An agent, place or time ("by the clerk", "on Monday morning") can
     # corroborate an action but cannot establish one on its own.
     request = re.split(r"\b(?:by|at|in|on|during)\b", query[event.end():], maxsplit=1, flags=re.I)[0]
     words = [w for w in _words(request) if w in terms]
     for clause in _TIME_CLAUSE.finditer(summary):
-        subject = _terms(clause[2])
+        subject = _terms(clause["object"])
         if not subject or words[:len(subject)] != subject:
             continue
         # Both actions can be the same ("locked the lobby before locking
         # the gate"). In that case the main action isn't a competing one.
         details = words[len(subject):]
-        action = _action_stems(clause[1].lower())
-        if any(action & _action_stems(w) for w in details):
+        action = _action_stems(clause["action"].lower())
+        requested = details[:1] if sequence else details
+        if any(action & _action_stems(w) for w in requested):
             continue
-        rest = set(_words(summary[:clause.start()] + summary[clause.end():]))
+        main = _words(summary[:clause.start()] + summary[clause.end():])
+        rest = set(main)
         # A pronoun can still refer to that object in the main action.
         if rest & {"it", "them"} or _visible_terms(set(subject), rest):
             continue
+        if sequence:
+            return _swapped_sequence(details, clause["order"].lower(), main)
         # Require two details from the main action, or a matching predicate
         # with corroboration.
         outside = _visible_terms(terms, rest)

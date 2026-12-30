@@ -247,6 +247,12 @@ def test_question_ignores_tags_alone_but_preserves_exact_names(empty_vault):
      "Was the journal signed by the cashier?", "Was the receipt signed by the cashier?"),
     ("Gate duty", "The guide locked the lobby before inspecting the gate.",
      "Was the lobby locked by the guide?", "Was the gate locked by the guide?"),
+    ("Payment log", "Staff logged the payment before printing the receipt.",
+     "Was the receipt printed after the payment was logged?", "Was the receipt logged before printing the payment?"),
+    ("Filing", "The report was filed after copying the memo.",
+     "Was the report filed after copying the memo?", "Was the memo filed after copying the report?"),
+    ("Loading", "Staff check each shipment before securing the load.",
+     "Is each shipment checked before securing the load?", "Is the load checked before each shipment?"),
     ("Replace backup batteries", "Backup batteries cost ten credits.",
      "How much do backup batteries cost?", "How do I replace backup batteries?"),
 ])
@@ -310,6 +316,11 @@ def test_literal_and_conditional_instructions_at_the_floor(empty_vault, instruct
     ("Was the clock wound during the morning shift?",
      "During the morning shift, the driver logged each trip before winding the clock."),
     ("Was the record sent by the clerk?", "The clerk sent the form before sending the record."),
+    ("Was the receipt checked after the ticket?", "Staff checked the ticket before inspecting the receipt."),
+    ("Was the label checked before the parcel?", "Staff checked the parcel before checking the label."),
+    ("Was the ticket checked before the pass?", "After printing the ticket, staff checked it before they checked the pass."),
+    ("Was the receipt checked before the ticket?",
+     "Staff checked the ticket before printing the receipt. Both had been checked earlier, in reverse order."),
 ])
 def test_question_can_refer_to_the_later_action(empty_vault, query, summary):
     path = empty_vault / "_shared/knowledge/actions.md"
