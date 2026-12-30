@@ -9,8 +9,11 @@ from __future__ import annotations
 
 import errno
 import fnmatch
+import itertools
 import os
+import re
 import stat
+from collections import deque
 from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import date, datetime
@@ -25,6 +28,7 @@ from .schema import (
     NON_NOTE_FILES,
     PROJECTS_CLAUDE_TEMPLATE,
     STALENESS_DONE,
+    TYPES,
     has_conflict_markers,
     maturity_rung,
     parse_note,
@@ -458,17 +462,77 @@ def detect(path: Path | None = None) -> Vault | None:
     return None
 
 
+#: The limits of the search for a note in an older vault's ``shared/`` (:func:`_holds_a_note`).
+HINT_ENTRIES = 2000  # files and folders listed
+HINT_FILES = 100  # Markdown files opened
+HINT_HEAD = 8192  # bytes read of each
+#: The header line that names a note's type.
+_TYPE_LINE = re.compile(r"""^type:[ \t]+(["']?)([A-Za-z]+)\1[ \t]*(?:#.*)?\r?$""", re.M)
+
+
 def find_legacy_root(path: Path | None = None) -> Path | None:
-    """The nearest ancestor that WOULD have bound before the identity file
-    (#183): a hub, no identity file. Only for naming the migration when
-    detection finds nothing — it never binds anything."""
+    """The nearest ancestor that looks like a vault from before the identity file (#183): a ``_shared/``,
+    or a ``shared/`` that holds a note, and no identity file. Each ancestor is judged by itself. Only for
+    naming the migration when detection finds nothing — it never binds anything."""
     start = (path or Path.cwd()).resolve()
     for candidate in [start, *start.parents]:
         if _is_identity_root(candidate):
             return None
-        if _is_legacy_root(candidate):
+        if _is_binding_root(candidate, "_shared") or (
+                _is_binding_root(candidate, "shared") and _holds_a_note(candidate / "shared")):
             return candidate
     return None
+
+
+def _holds_a_note(folder: Path) -> bool:
+    """True if a Markdown file below *folder* names a type the schema knows in its header.
+
+    *folder* may be any project's, so the search is small: at most :data:`HINT_ENTRIES` files and folders
+    are listed, shallow ones first, at most :data:`HINT_FILES` Markdown files are opened and
+    :data:`HINT_HEAD` bytes read of each. No link is followed, and what cannot be read holds no note."""
+    if folder.is_symlink():
+        return False
+    entries_left, files_left = HINT_ENTRIES, HINT_FILES
+    folders = deque([folder])
+    while folders and entries_left > 0:
+        try:
+            with os.scandir(folders.popleft()) as listing:
+                entries = sorted(itertools.islice(listing, entries_left), key=lambda entry: entry.name)
+        except OSError:
+            continue
+        entries_left -= len(entries)
+        for entry in entries:
+            try:
+                if entry.is_dir(follow_symlinks=False):
+                    folders.append(Path(entry.path))
+                    continue
+                if not entry.name.endswith(".md") or entry.name in _SKIP_NAMES \
+                        or not entry.is_file(follow_symlinks=False):
+                    continue
+            except OSError:
+                continue
+            if files_left <= 0:
+                return False
+            files_left -= 1
+            if _head_type(entry.path) in TYPES:
+                return True
+    return False
+
+
+def _head_type(path: str) -> str:
+    """The type the header of *path* names, or ``""``. The line is read as text from the first
+    :data:`HINT_HEAD` bytes, so a header with a mistake elsewhere still names its type."""
+    try:
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
+        try:
+            head = os.read(fd, HINT_HEAD)
+        finally:
+            os.close(fd)
+    except OSError:
+        return ""
+    header, _, _ = split_fence(head.decode("utf-8", errors="replace"))
+    found = _TYPE_LINE.search(header or "")
+    return found[2].lower() if found else ""
 
 
 def _is_identity_root(candidate: Path) -> bool:
