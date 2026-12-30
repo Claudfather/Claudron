@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import io
 import json
+import subprocess
 
 import pytest
 
@@ -20,8 +21,10 @@ from claudron.cli import main
 from claudron.knowledge import ensure_index
 from claudron.navigation import render_navigation
 from claudron.schema import HOMES, TYPES
+from claudron import session
 from claudron.session import recall, render_brief
 from claudron.subjects import subjects
+from claudron.sync import SyncError
 from claudron.vault import PERSONAL_HUB, detect, note_tiers
 
 
@@ -97,6 +100,168 @@ def test_person_me_is_injected_into_every_brief(vault_dir):
     _me(vault_dir)
     data = recall(detect(vault_dir))
     assert data["me"] == "> I review on Tuesdays." and "## About me\n\n> I review" in render_brief(data)
+
+
+WRITER, OTHER = "writer@example.com", "other@example.com"
+
+
+def _git(vault_dir, *args, by=WRITER, input=None):
+    who = ["-c", "user.name=T", "-c", f"user.email={by}", "-c", "commit.gpgsign=false"]
+    argv = ["git", "-C", str(vault_dir), *who, *args]
+    return subprocess.run(argv, check=True, capture_output=True, input=input).stdout
+
+
+def _commit(vault_dir, by=WRITER):
+    _git(vault_dir, "add", "-A", by=by)
+    _git(vault_dir, "commit", "-qm", "note", by=by)
+
+
+@pytest.fixture
+def own_git(tmp_path, monkeypatch):
+    """git reads no settings but the repository's own."""
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(tmp_path / "no-gitconfig"))
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+
+
+@pytest.fixture
+def shared_vault(vault_dir, own_git):
+    """A vault in git with the reviewed about-me note committed by the writer."""
+    _me(vault_dir)
+    _git(vault_dir, "init", "-q")
+    _commit(vault_dir)
+    return vault_dir
+
+
+def _here(vault_dir, address):
+    _git(vault_dir, "config", "user.email", address)
+    return recall(detect(vault_dir))
+
+
+def test_the_about_me_note_goes_into_the_brief_of_who_added_it(shared_vault):
+    data = _here(shared_vault, "Writer@Example.com")
+    assert data["me"] == "> I review on Tuesdays." and data["me_left_out"] is False
+
+
+def test_under_another_address_the_brief_says_the_note_is_left_out(shared_vault, capsys):
+    data = _here(shared_vault, OTHER)
+    assert data["me"] is None and data["me_left_out"] is True
+    brief = render_brief(data)
+    assert brief.count("## About me\n\nThe about-me note in this vault was written by somebody else, so it is left out.") == 1
+    assert "add a line to `.mailmap` at the top of the vault's repository" in brief and "user.email" not in brief
+    assert "I review" not in brief and "@example.com" not in brief
+    capsys.readouterr()
+    assert main(["--vault", str(shared_vault), "recall", "--json"]) == 0
+    out = json.loads(capsys.readouterr().out)["data"]
+    assert out["me"] is None and out["me_left_out"] is True
+
+
+def test_a_later_commit_under_another_address_changes_nothing(shared_vault):
+    note = shared_vault / PERSONAL_HUB / "person" / "me.md"
+    note.write_text(note.read_text().replace("Tuesdays", "Thursdays"))
+    _commit(shared_vault, by=OTHER)
+    assert _here(shared_vault, WRITER)["me"] == "> I review on Thursdays."
+    assert _here(shared_vault, OTHER)["me_left_out"] is True
+
+
+def test_the_newest_commit_that_added_the_note_decides(shared_vault):
+    note = shared_vault / PERSONAL_HUB / "person" / "me.md"
+    text = note.read_text()
+    note.unlink()
+    _commit(shared_vault)
+    note.write_text(text)
+    _commit(shared_vault, by=OTHER)
+    assert _here(shared_vault, OTHER)["me"] and _here(shared_vault, WRITER)["me_left_out"] is True
+
+
+def test_a_mailmap_line_joins_two_addresses_of_one_person(shared_vault):
+    (shared_vault / ".mailmap").write_text(f"T <{OTHER}> <{WRITER}>\n")
+    assert _here(shared_vault, WRITER)["me"] and _here(shared_vault, OTHER)["me"]
+
+
+def test_with_no_address_on_this_computer_the_note_stays(shared_vault):
+    assert recall(detect(shared_vault))["me"] == "> I review on Tuesdays."
+
+
+def test_a_note_that_is_not_committed_stays(shared_vault):
+    note = shared_vault / PERSONAL_HUB / "person" / "me.md"
+    text = note.read_text()
+    note.unlink()
+    _commit(shared_vault)
+    note.write_text(text)  # written again after a commit removed it
+    assert _here(shared_vault, OTHER)["me"] == "> I review on Tuesdays."
+    _git(shared_vault, "reset", "-q", "--soft", "HEAD~1")  # the index stays without the note
+    _git(shared_vault, "commit", "-q", "--amend", "--no-edit")  # no commit holds it at all
+    assert _here(shared_vault, OTHER)["me"] == "> I review on Tuesdays."
+
+
+def test_a_git_read_that_fails_leaves_the_note_in(shared_vault, monkeypatch):
+    def slow(*args, **kwargs):
+        assert kwargs["timeout"] <= 2
+        raise SyncError("timed out")
+
+    monkeypatch.setattr(session, "run_git", slow)
+    assert _here(shared_vault, OTHER)["me"] == "> I review on Tuesdays."
+
+
+def test_a_copied_note_counts_for_who_added_it_when_git_is_set_to_follow(vault_dir, own_git):
+    _me(vault_dir)
+    note = vault_dir / PERSONAL_HUB / "person" / "me.md"
+    text = note.read_text()
+    note.unlink()
+    (vault_dir / "copy.txt").write_text(text)
+    _git(vault_dir, "init", "-q")
+    _commit(vault_dir, by=OTHER)
+    note.write_text(text)
+    _commit(vault_dir)
+    _git(vault_dir, "config", "log.follow", "true")
+    assert _here(vault_dir, OTHER)["me_left_out"] is True and _here(vault_dir, WRITER)["me"]
+
+
+def test_the_first_commit_counts_when_git_is_set_to_hide_its_files(shared_vault):
+    _git(shared_vault, "config", "log.showRoot", "false")
+    assert _here(shared_vault, OTHER)["me_left_out"] is True
+
+
+def test_an_address_that_is_not_text_leaves_the_note_in(shared_vault):
+    commit = _git(shared_vault, "cat-file", "commit", "HEAD").replace(WRITER.encode(), b"w\xff@example.com")
+    new = _git(shared_vault, "hash-object", "-t", "commit", "-w", "--stdin", input=commit).decode().strip()
+    _git(shared_vault, "update-ref", "HEAD", new)  # git itself would have rewritten the byte
+    assert _here(shared_vault, OTHER)["me"] == "> I review on Tuesdays."
+
+
+def test_an_invalid_address_names_nobody_and_the_next_one_counts(shared_vault):
+    note = shared_vault / PERSONAL_HUB / "person" / "me.md"
+    text = note.read_text()
+    note.unlink()
+    _commit(shared_vault)
+    note.write_text(text)
+    _commit(shared_vault, by="engine@claudron.invalid")
+    assert _here(shared_vault, OTHER)["me"] == "> I review on Tuesdays."
+    note.write_text(text.replace("Tuesdays", "Thursdays"))
+    _commit(shared_vault)
+    note.write_text(text.replace("Tuesdays", "Fridays"))
+    _commit(shared_vault, by=OTHER)
+    assert _here(shared_vault, OTHER)["me_left_out"] is True and _here(shared_vault, WRITER)["me"]
+
+
+def test_a_shallow_clone_that_starts_after_the_note_leaves_it_in(shared_vault, tmp_path):
+    note = shared_vault / PERSONAL_HUB / "person" / "me.md"
+    note.write_text(note.read_text().replace("Tuesdays", "Thursdays"))
+    _commit(shared_vault)
+    clone = tmp_path / "clone"
+    _git(shared_vault, "clone", "-q", "--depth", "1", shared_vault.as_uri(), str(clone))
+    assert _here(clone, OTHER)["me"] == "> I review on Thursdays."
+
+
+def test_the_author_address_is_ones_own_too(shared_vault):
+    _git(shared_vault, "config", "author.email", WRITER)
+    assert _here(shared_vault, OTHER)["me"] == "> I review on Tuesdays."
+
+
+def test_a_bot_session_gets_neither_the_note_nor_the_line(shared_vault, monkeypatch):
+    monkeypatch.setenv("BOT_NAME", "helper")
+    data = _here(shared_vault, OTHER)
+    assert data["me"] is None and data["me_left_out"] is False and "About me" not in render_brief(data)
 
 
 def test_an_external_draft_never_speaks_for_the_operator(vault_dir):

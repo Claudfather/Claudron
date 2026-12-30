@@ -801,7 +801,14 @@ vendor source; support for unobserved events is not promised by this snippet.
   120-token budget by whole lines, quoted line by line (so nothing in it can
   open or swallow a section wherever it is rendered), with a notice when the
   budget cut it. `me` is `null` when the note is absent, unreadable, unreviewed,
-  conflicted, archived or expired, or when `BOT_NAME` is set. A current note
+  conflicted, archived or expired, or when `BOT_NAME` is set. It is also `null`,
+  with `me_left_out` `true`, when git names another address for who added the
+  file: the newest commit that added it, or, where that address ends in
+  `.invalid`, the first later commit on it under another. This computer's own
+  addresses are `user.email` and `author.email` for the vault, compared as
+  written and after `.mailmap`; the brief says so in the note's place.
+  `me_left_out` is `false` otherwise, also where git can't say or doesn't
+  answer in time. A current note
   remains eligible through its `expires` date.
   The brief renders it under `## About me`. Person notes are never in
   `notes` or `unverified`, wherever one sits. Gate on

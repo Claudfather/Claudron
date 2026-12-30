@@ -231,7 +231,7 @@ What *kind* of knowledge belongs where:
 | fleet | `<fleet>/shared/` or `<system>/<fleet>/shared/` | knowledge scoped to one fleet's mission |
 | system | `<system>/shared/` | knowledge scoped to one marked system |
 | vault-wide | `_shared/` | knowledge true across the whole tenant (cross-fleet) |
-| personal | `_personal/` | the operator's `person` notes (SCHEMA.md §Memory homes). `subjects` and `resolve` can see indexed entries. Reviewed `person/me.md` can appear in operator briefs. Set `BOT_NAME` for bot sessions and use deployment access controls for filesystem isolation |
+| personal | `_personal/` | the operator's `person` notes (SCHEMA.md §Memory homes). `subjects` and `resolve` can see indexed entries. Reviewed `person/me.md` can appear in operator briefs. The about-me note goes into the brief only for the person who wrote it, by git's account of who added the file; where git can't say, or doesn't answer in time, the note stays. Set `BOT_NAME` for bot sessions and use deployment access controls for filesystem isolation |
 
 - **Location declares the intended scope.** The engine derives tiers from
   the directory. Deployments manage access separately.
