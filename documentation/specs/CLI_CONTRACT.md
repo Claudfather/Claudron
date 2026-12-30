@@ -887,22 +887,23 @@ vendor source; support for unobserved events is not promised by this snippet.
   characters that show nothing left out, but for some that scripts and emoji
   use, so it starts no heading, fence or table of its own, and no link but to
   an address that is there to read. A web address that begins with `http://` or
-  `https://` is written between `<` and `>`, an `&` in it as `&amp;`, so its
-  link leads where the note says; punctuation and a closing bracket of the
-  sentence stay outside it. A `www.` or mail address becomes a link too, and a
-  `www.` one with marks in it can lead elsewhere. On GitHub `$$…$$` still
-  becomes a formula, and in a comment `@name`, `#number` and a commit's hash
-  become links. `WHEN` is as for `subjects --since`. No `--project`, or a
-  `--since` in another form, exits 2; an unknown project, or no decision to
-  show, says so on stderr, prints no page and exits 0. `--json` `data` is
-  `{project, known_project, type, since, current, replaced, left_out}`; each
-  decision is `{title, path, date, draft, expired_since, replaced_by, summary,
-  has_decision_section, decision, why, cut, other_status}`, its text cut the
-  same way but not escaped. `replaced_by` is `""` for a replacement that is not
-  on the page and `null` where no note tells which one it was; `other_status`
-  is the status the page shows, as YAML reads it, cut at 40 characters, else
-  `null`. `left_out` is `{archived, external, conflict, unreadable, undated,
-  over_cap}`. Gate on `"page" in status --json → data.capabilities`.
+  `https://` is written between `<` and `>`, an `&` in it as `&amp;` only where
+  it would be read as a character (`&name;`, `&#1;`), so its link leads where
+  the note says; punctuation and a closing bracket of the sentence stay outside
+  it. A `www.` or mail address becomes a link too, and a `www.` one with marks
+  in it can lead elsewhere. On GitHub `$$…$$` still becomes a formula, and in a
+  comment `@name`, `#number` and a commit's hash become links. `WHEN` is as for
+  `subjects --since`. No `--project`, or a `--since` in another form, exits 2;
+  an unknown project, or no decision to show, says so on stderr, prints no page
+  and exits 0. `--json` `data` is `{project, known_project, type, since,
+  current, replaced, left_out}`; each decision is `{title, path, date, draft,
+  expired_since, replaced_by, summary, has_decision_section, decision, why,
+  cut, other_status}`, its text cut the same way but not escaped. `replaced_by`
+  is `""` for a replacement that is not on the page and `null` where no note
+  tells which one it was; `other_status` is the status the page shows, as YAML
+  reads it, cut at 40 characters, else `null`. `left_out` is `{archived,
+  external, conflict, unreadable, undated, over_cap}`. Gate on `"page" in
+  status --json → data.capabilities`.
 - `subjects [--type T] [--project P] [--since WHEN]` — the **derived subject registry** (#200 §4): every live
   note (not archived or superseded) that facts can be filed under, by title.
   There is no stored registry; a subject exists because its note does. `--json`

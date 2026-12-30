@@ -385,8 +385,17 @@ def test_a_web_address_leads_where_the_note_says(vault: Path, capsys):
     _note(vault, "Linked", "## Decision\n\nSee https://example.com/a_b?x=1&y=2~c*d, (https://example.com/e_(f)).\n"
           "**https://example.com/g_h** and _http://example.com/i_.\n")
     _, out, _ = _page(vault, capsys)
-    assert ("> **Decision:** See <https://example.com/a_b?x=1&amp;y=2~c*d>, (<https://example.com/e_(f)>).\n"
+    assert ("> **Decision:** See <https://example.com/a_b?x=1&y=2~c*d>, (<https://example.com/e_(f)>).\n"
             "> \\*\\*<https://example.com/g_h>\\*\\* and \\_<http://example.com/i>\\_.\n") in out
+
+
+@pytest.mark.parametrize("address, written", [
+    pytest.param("https://example.com/a?x=1&copy;=2", "https://example.com/a?x=1&amp;copy;=2", id="a named character"),
+    pytest.param("https://example.com/b?x=&#35;3", "https://example.com/b?x=&amp;#35;3", id="a numbered character"),
+])
+def test_an_address_holding_a_reference_stays_as_written(vault: Path, capsys, address, written):
+    _note(vault, "Links", f"## Decision\n\nSee {address} now.\n")
+    assert f"> **Decision:** See <{written}> now.\n" in _page(vault, capsys)[1]
 
 
 def test_a_text_without_the_section_opens_with_a_label(vault: Path, capsys):

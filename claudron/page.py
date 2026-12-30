@@ -11,6 +11,7 @@ import re
 import unicodedata
 from dataclasses import asdict, dataclass, field
 from datetime import date
+from html.entities import html5
 
 from .doctor import _PRE_SESSION_TAG
 from .knowledge import _read_note, _relation_targets, build_resolution_index, fenced_lines, index_entry, \
@@ -41,6 +42,8 @@ _SHOWS_NOTHING = frozenset({0x034F, 0x115F, 0x1160, 0x17B4, 0x17B5, 0x2065, 0x28
 _ADDRESS = re.compile(r"(?i:https?)://[\w\[][^\s<>]*")
 _AFTER_ADDRESS = "?!.,:;*_~'\"`|"
 _BRACKETS = {")": "(", "]": "[", "}": "{"}
+#: What may be read as a character, in a web address too: ``&name;``, ``&#1;`` or ``&#x1;``.
+_REFERENCE = re.compile(r"&(#[0-9]{1,7};|#[xX][0-9a-fA-F]{1,6};|[A-Za-z][A-Za-z0-9]{0,31};)")
 #: The statuses that the page has its own way to show.
 _STATUSES = STATUS_VOCAB["decision"]["canonical"]
 #: A link that is all there is on its line, after a list mark or none.
@@ -375,6 +378,12 @@ def _marked(text: str) -> str:
         while address[-1] in _AFTER_ADDRESS or (
                 address[-1] in _BRACKETS and address.count(address[-1]) > address.count(_BRACKETS[address[-1]])):
             address = address[:-1]
-        out += [text[done:found.start()].translate(_MARKS), "<", address.replace("&", "&amp;"), ">"]
+        out += [text[done:found.start()].translate(_MARKS), "<", _REFERENCE.sub(_kept, address), ">"]
         done = found.start() + len(address)
     return "".join(out) + text[done:].translate(_MARKS)
+
+
+def _kept(found: re.Match) -> str:
+    """An ``&`` of an address, written ``&amp;`` only where it would be read as a character."""
+    reads = found[1].startswith("#") or found[1] in html5
+    return "&amp;" + found[1] if reads else found[0]
