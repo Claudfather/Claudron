@@ -18,7 +18,8 @@ from datetime import date
 from pathlib import Path
 
 from .knowledge import (
-    RECALL_ABSTENTION_FLOOR, KnowledgeDoc, _is_doc_excluded, _is_excluded, fenced_lines, lookup, walk_knowledge_tier,
+    RECALL_ABSTENTION_FLOOR, KnowledgeDoc, KnowledgeResult, _is_doc_excluded, _is_excluded,
+    _terms, _words, fenced_lines, lookup, walk_knowledge_tier,
 )
 from .schema import MATURITY_VALUES, count_tokens, has_conflict_markers, is_reviewed, parse_note, vocab_value
 from .vault import PERSONAL_HUB, Vault, _is_identity_root, is_vault_file, read_vault_text
@@ -107,6 +108,62 @@ def _summary(body: str) -> str:
     room = _SUMMARY_CHARS - len(SUMMARY_CUT_MARK)
     words = re.match(r"(.*\S)\s", line[: room + 1])
     return (words.group(1) if words else line[:room]) + SUMMARY_CUT_MARK
+
+
+_QUESTION_GLUE = frozenset("can could did has have had been being may might should will would just".split())
+_QUESTION_START = re.compile(r"^\s*(how|what|why|where|when|who|which)\s", re.IGNORECASE)
+
+
+def _question_terms(query: str | None) -> set[str]:
+    """Only explicit questions with several content words need a second check."""
+    if not query or not (query.rstrip().endswith("?") or _QUESTION_START.match(query)):
+        return set()
+    terms = set(_terms(query)) - _QUESTION_GLUE
+    return terms if len(terms) >= 3 else set()
+
+
+def _question_match(query: str, terms: set[str], results: list[KnowledgeResult]) -> KnowledgeResult | None:
+    """One otherwise weak, unambiguous answer backed by the visible guidance."""
+    if not results or any(r.score >= RECALL_ABSTENTION_FLOOR for r in results):
+        return None
+    # A bag of words cannot settle identity, direction, negation or quantity.
+    words = set(_words(query))
+    if (re.match(r"^\s*(who|whose|where|when|which)\b", query, re.IGNORECASE)
+            or words & {"many", "much", "from", "to", "before", "after", "not", "no", "without", "except"}
+            or any(w.isnumeric() for w in words)):
+        return None
+    best = results[0]
+    doc = best.doc
+    if doc.tier != "shared" or not is_reviewed(doc.maturity) or doc.status == "stale":
+        return None
+    title = set(_words(str(doc.title)))
+    if not terms & title or "## History" in doc.body:
+        return None
+    visible = set(_words(_summary(doc.body)))
+    matched = {t for t in terms if t in visible or (len(t) >= 4 and (t + "s" in visible or t + "es" in visible))}
+    if len(matched) < 3 or len(terms - matched) > 1:
+        return None
+    # The lone remaining term must appear in the title or share a verb
+    # stem with a word repeated in both fields (e.g. delayed / delays).
+    for term in terms - matched - title:
+        if not (term.endswith("ed") and len(term) >= 6 and any(w.startswith(term[:-2]) for w in title & visible)):
+            return None
+    for other in results[1:]:
+        if is_reviewed(other.doc.maturity) and (
+            other.score >= best.score or len(matched.intersection(_words(_summary(other.doc.body)))) >= 3
+        ):
+            return None
+    return best
+
+
+def _question_supported(query: str, terms: set[str], result: KnowledgeResult) -> bool:
+    """Don't answer a long question on a single keyword or hidden text alone."""
+    doc = result.doc
+    title = str(doc.title)
+    if result.match_type == "alias" or title.lower() == query.strip().lower() or doc.status == "stale":
+        return True
+    summary = terms.intersection(_words(_summary(doc.body)))
+    return bool(summary) and len(summary | terms.intersection(_words(title))) >= 2
 
 
 def _entry(doc: KnowledgeDoc, vault: Vault, score: int | None = None) -> dict:
@@ -235,13 +292,19 @@ def recall(
         shared_added = 0
         # The floor and the membership pass drop some matches. For a declared
         # scope, inspect every eligible match to keep the unverified count.
-        for result in lookup(
+        results = lookup(
             terms, vault, limit=None if restrict_tiers else limit * 2 + len(seen),
             project=project if restrict_tiers else None, fleet=fleet, restrict_tiers=restrict_tiers,
             tier_b=query is not None, as_of=effective_day,
             include_external=True,  # external drafts are routed to their own block, not dropped
-        ):
-            if result.score < RECALL_ABSTENTION_FLOOR:
+        )
+        question = _question_terms(query)
+        answer = _question_match(terms, question, results) if question and limit > 0 else None
+        for result in results:
+            if result.score < RECALL_ABSTENTION_FLOOR and result is not answer:
+                continue
+            if (question and result is not answer and result.doc.tier == "shared"
+                    and is_reviewed(result.doc.maturity) and not _question_supported(terms, question, result)):
                 continue
             entry = _entry(result.doc, vault, score=result.score)
             if entry["path"] in seen:

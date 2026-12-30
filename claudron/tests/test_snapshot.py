@@ -130,11 +130,28 @@ def test_exact_draft_keeps_its_unverified_source_after_weak_matches_are_promoted
             put(repo, f"_shared/knowledge/history-{i}.md", note(f"Portal history {i}", maturity=maturity))
         commit(repo)
     result = receipt(repo, query=query, limit=1, compare_to="HEAD~1")
-    assert result["snapshot"]["renderer_version"] == 7
+    assert result["snapshot"]["renderer_version"] == 8
     assert result["comparison"]["changed"] is False
     assert result["snapshot"]["sources"] == [
         {"path": target, "blob": git(repo, "rev-parse", f"HEAD:{target}"), "role": "unverified"},
     ]
+
+
+def test_question_receipt_tracks_the_visible_correction(repo):
+    path = "_shared/knowledge/packing.md"
+    query = "What do travel posters need in cold weather?"
+    original = "Travel posters shipped in cold weather need a red tube."
+    put(repo, path, note("Travel packing", original))
+    before = commit(repo)
+    first = receipt(repo, query=query)["snapshot"]
+    assert first["sources"] == [
+        {"path": path, "blob": git(repo, "rev-parse", f"HEAD:{path}"), "role": "reviewed"},
+    ]
+    put(repo, path, note("Travel packing", original + "\n\n## Addendum — 2026-11-30\n\n---\nRetired."))
+    commit(repo)
+    result = receipt(repo, query=query, compare_to=before)
+    assert result["comparison"]["changed"] is True
+    assert not result["snapshot"]["sources"]
 
 
 def test_nested_scaffold_symlink_and_review_roles(repo):
