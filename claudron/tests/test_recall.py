@@ -621,6 +621,17 @@ class TestSummary:
         assert _summary(body + heading + "~~~\nExample.\n~~~\nNew fact.") == "New fact."
         assert _summary("Original.\n## Addendum — proposal\nExample.") == "Original."
 
+    @pytest.mark.parametrize("divider", ["---", " * * * ", "____"])
+    def test_addendum_skips_dividers_but_keeps_prose(self, divider):
+        from claudron.session import _summary
+
+        heading = "\n\n## Addendum — 2026-11-01\n\n"
+        update = heading + divider + "\n\n## Revision\n\n"
+        assert _summary("Original." + update + "- Use room B.") == "- Use room B."
+        assert _summary("Original." + heading + "Earlier." + update) == "Earlier."
+        assert _summary("Original." + update) == "Original."
+        assert _summary("# Venue" + update) == ""
+
     def test_stale_note_keeps_its_status_and_path_without_competing_with_current_guidance(self, empty_vault):
         from claudron.session import render_brief
 
