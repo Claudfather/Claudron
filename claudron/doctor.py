@@ -240,7 +240,10 @@ def _record_format(vault: Vault, fmt: int) -> Path | None:
     path = vault.root / IDENTITY_FILE
     if not path.is_file() or vault_format(vault) >= fmt:
         return None
+    ident = _read_identity(vault)
     text = path.read_text()
+    if text.strip() and (ident == {} or ("claudron" in ident and not vault_format(vault))):
+        return None  # unreadable (D007): nothing is written into it
     new, n = re.subn(r"(?m)^claudron:[ \t]*\S*[ \t]*$", f"claudron: {fmt}", text, count=1)
     if n == 0:
         new = text + ("" if text.endswith("\n") else "\n") + f"claudron: {fmt}\n"

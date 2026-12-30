@@ -123,3 +123,12 @@ def test_a_format_too_long_to_print_reads_as_no_readable_one(vault_dir: Path, ca
     (vault_dir / IDENTITY_FILE).write_text("claudron: 0x" + "f" * 6000 + "\n")
     code, said = _run(vault_dir, capsys, "doctor")
     assert code == 1 and "D007" in said
+
+
+@pytest.mark.parametrize("text", ["claudron: 2\nsince: 2026-13-45\n", "claudron: 1\nadded: [\n",
+                                  "claudron: 0x" + "f" * 6000 + "\n"], ids=["no-such-day", "not-yaml", "too-long"])
+def test_doctor_writes_nothing_into_an_identity_file_it_cannot_read(vault_dir: Path, capsys, text: str):
+    (vault_dir / IDENTITY_FILE).write_text(text)
+    code, said = _run(vault_dir, capsys, "doctor", "--fix")
+    assert code == 1 and "D007" in said
+    assert (vault_dir / IDENTITY_FILE).read_text() == text
