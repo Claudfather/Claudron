@@ -5,7 +5,7 @@
 ### Upgrading
 
 - The about-me note goes into the brief only for the person who wrote it, as far as git can say: where it can't, or doesn't answer in time, the note stays. `recall --json` gains `me_left_out`.
-- Snapshot receipts now use renderer version 9 with the same receipt schema. Compare digests from the same renderer or regenerate baselines for addenda, stale notes, exact names and explicit questions.
+- Snapshot receipts now use renderer version 11 with the same receipt schema. Compare digests from the same renderer or regenerate baselines for addenda, stale notes, exact names and explicit questions.
 - Consumers that need reviewed guidance should use `recall`'s `notes` or check `maturity` on `lookup` results. An authored draft or unrated note named exactly can now precede a reviewed hit below the recall floor.
 - Notes reached through a symbolic link inside the vault leave search and briefs (#289): a linked note, and every note in a linked hub, tier, project, team or other folder. A linked `CONVENTIONS.md`, `me.md` or `TAGS.yaml` counts as absent. To look before you update, run `find -H VAULT -type l -not -path '*/runtime/*' -not -path '*/.git/*'` with the path of your vault. To keep such a note, put the file itself in the vault. Afterwards `doctor` counts the links that keep something out and names the first (`D011`). A vault chosen through a link works as before.
 - `capture --update` now exits 2 if given `--source-url`, `--source-type` or `--stdin` (#55). Earlier versions could append the body while silently discarding those inputs. Addenda keep the note’s original source. Capture a separate note for a new source or use `amend --stdin` for a fact with its own evidence.
@@ -18,6 +18,8 @@
 
 ### Fixed
 
+- Recall can withhold a note about logging a payment before printing a receipt when a question swaps the two objects and asks about logging the receipt before printing the payment.
+- For explicit questions with at least three content words, recall can withhold a note that attributes an action to a different subject. For example, “We closed the museum after inspecting the roof” no longer answers “Why was the roof closed during the museum inspection?”
 - Recall can now withhold a strong topic match when the question asks about an unsupported detail. For example, a note about who issues access cards no longer answers a question about who prints them. Exact titles, aliases and lookup scores are unchanged.
 - Explicit recall questions check whether the reviewed title and current summary support the answer. One clear shared answer can qualify below the usual score floor. `lookup` scores, exact names and automatic project recall are unchanged.
 - Exact title and alias searches for authored notes survive weak matches on reviewed notes. Reviewed matches at or above the recall floor still come first. Unreviewed notes stay in the brief’s Unverified list.

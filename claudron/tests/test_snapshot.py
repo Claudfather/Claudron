@@ -130,7 +130,7 @@ def test_exact_draft_keeps_its_unverified_source_after_weak_matches_are_promoted
             put(repo, f"_shared/knowledge/history-{i}.md", note(f"Portal history {i}", maturity=maturity))
         commit(repo)
     result = receipt(repo, query=query, limit=1, compare_to="HEAD~1")
-    assert result["snapshot"]["renderer_version"] == 9
+    assert result["snapshot"]["renderer_version"] == 11
     assert result["comparison"]["changed"] is False
     assert result["snapshot"]["sources"] == [
         {"path": target, "blob": git(repo, "rev-parse", f"HEAD:{target}"), "role": "unverified"},

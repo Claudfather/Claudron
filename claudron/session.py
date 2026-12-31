@@ -221,6 +221,8 @@ def _question_match(query: str, terms: set[str], results: list[KnowledgeResult])
 
 
 _HOW_TO = re.compile(r"^how\s+(?:to|\w+\s+(?:i|we|you))\b", re.I)
+_EVENT_QUESTION = re.compile(r"^(?:why\s+)?(?:did|is|are|was|were)\s+", re.I)
+_TIME_CLAUSE = re.compile(r"\b(?P<order>before|after|while)\s+(?P<action>\w+ing)\s+(?P<object>[^,;:.!?]+)", re.I)
 _FACT_REQUEST = re.compile(
     r"^(?:who|whose|which|where|when|what\s+(?:is|are|was|were)|"
     r"how\s+(?:do|does|did|(?P<measure>much|many|long|often|far)))\b", re.I)
@@ -292,6 +294,90 @@ def _instruction_supported(request: str, present: set[str], summary: str) -> boo
     return False
 
 
+def _action_stems(word: str) -> set[str]:
+    """Recognize regular variants such as logged/logging and copied/copying."""
+    if len(word) < 5 or not word.endswith(("ed", "ing")):
+        return {word, word.removesuffix("s")}
+    stem = word[:-3] if word.endswith("ing") else word[:-2]
+    return {word, stem, stem + "e", re.sub(r"(.)\1$", r"\1", stem), re.sub(r"i$", "y", stem)}
+
+
+def _matches_past_action(verb: str, words: set[str]) -> bool:
+    """Only compare regular past forms. Two uses of 'sent' needn't rule out 'sending'."""
+    stems = _action_stems(verb)
+    for word in words:
+        if not any(len(w) >= 5 and w.endswith("ed") for w in (verb, word)):
+            continue
+        if stems & _action_stems(word):
+            return True
+    return False
+
+
+def _swapped_sequence(details: list[str], order: str, main: list[str]) -> bool:
+    """Check for swapped objects only when the question keeps the same time word."""
+    # Reversing "before" to "after" can describe the same events.
+    if order == "while" or len(details) < 3 or details[1] != order or not details[0].endswith("ed"):
+        return False
+    verb, _, *others = details
+    # A repeated action can affirm both objects. Require one complete
+    # ending such as "tested the control" or "control was tested".
+    positions = [i for i, word in enumerate(main) if _matches_past_action(verb, {word})]
+    if len(positions) != 1:
+        return False
+    i = positions[0]
+    if i == len(main) - 1:
+        return i >= 2 and main[i - 1] in {"was", "were", "is", "are"} and main[i - 2] in others
+    if main[i + 1] not in {"the", "each", "every"} or i + 2 == len(main):
+        return False
+    return f" {' '.join(main[i + 2:])} " in f" {' '.join(others)} "
+
+
+def _isolated_subject(query: str, terms: set[str], summary: str, visible: set[str]) -> bool:
+    """Don't assign the main action to an object of a different action."""
+    event = _EVENT_QUESTION.match(query)
+    if not event:
+        return False
+    # An explicit sequence can span both actions, including in reverse order.
+    # "After each" additionally asks for evidence of a recurring event.
+    frequency = {"each", "every"}
+    sequence = bool(terms & {"before", "after", "while"} and (not terms & frequency or visible & frequency))
+    if sequence and _SENTENCE_BREAK.search(summary):
+        return False
+    # An agent, place or time ("by the clerk", "on Monday morning") can
+    # corroborate an action but cannot establish one on its own.
+    request = re.split(r"\b(?:by|at|in|on|during)\b", query[event.end():], maxsplit=1, flags=re.I)[0]
+    words = [w for w in _words(request) if w in terms]
+    for clause in _TIME_CLAUSE.finditer(summary):
+        subject = _terms(clause["object"])
+        if not subject or words[:len(subject)] != subject:
+            continue
+        # Both actions can be the same ("locked the lobby before locking
+        # the gate"). In that case the main action isn't a competing one.
+        details = words[len(subject):]
+        action = _action_stems(clause["action"].lower())
+        requested = details[:1] if sequence else details
+        if any(action & _action_stems(w) for w in requested):
+            continue
+        main = summary[:clause.start()] + summary[clause.end():]
+        tokens = _words(main)
+        rest = set(tokens)
+        # A pronoun can still refer to that object in the main action.
+        if rest & {"it", "them"} or _visible_terms(set(subject), rest):
+            continue
+        if sequence:
+            if _CLAUSE_BREAK.search(main.strip(" ,")) or rest & {"before", "after", "then"}:
+                return False
+            return _swapped_sequence(details, clause["order"].lower(), tokens)
+        # Require two details from the main action, or a matching predicate
+        # with corroboration.
+        outside = _visible_terms(terms, rest)
+        if len(outside.intersection(details)) >= 2:
+            return True
+        if details and outside - {details[0]} and _matches_past_action(details[0], rest):
+            return True
+    return False
+
+
 def _question_supported(query: str, terms: set[str], result: KnowledgeResult) -> bool:
     """A strong topic match can still miss the detail the question asks for."""
     doc = result.doc
@@ -323,7 +409,8 @@ def _question_supported(query: str, terms: set[str], result: KnowledgeResult) ->
                 missing.discard("using")
             return not missing and _instruction_supported(request, present, summary)
         return not missing
-    return not _unsupported_detail(query, terms, terms - _visible_terms(terms, both))
+    return (not _unsupported_detail(query, terms, terms - _visible_terms(terms, both))
+            and not _isolated_subject(query, terms, summary, visible))
 
 
 def _entry(doc: KnowledgeDoc, vault: Vault, score: int | None = None) -> dict:

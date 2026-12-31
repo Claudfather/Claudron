@@ -877,6 +877,21 @@ vendor source; support for unobserved events is not promised by this snippet.
     trailing purpose such as "to reset it".
     Other questions can be withheld for an unsupported compound or a
     closing phrase with no supporting words in the title or summary.
+    For questions beginning with “did”, “is”, “are”, “was” or “were”,
+    optionally preceded by “why”, recall also checks the opening subject
+    phrase. If it appears only as the object of a separate action such
+    as “before locking the east gate”, recall can withhold a match when
+    other requested details point to the main action. A shared agent,
+    time or place alone is insufficient. The check keeps a possible
+    reference to that object through “it” or “them”. Questions about
+    event order can span both actions. A request about “each” or “every”
+    occurrence needs a corresponding frequency cue in the summary.
+    When a question keeps “before” or “after” but swaps the two objects,
+    recall can withhold a single-sentence match that assigns the requested
+    action to the other object. For example, “Staff logged the payment
+    before printing the receipt” supports “Was the receipt printed after
+    the payment was logged?” but does not establish that the receipt
+    was logged before printing the payment.
     Tags and hidden body text alone cannot supply those details.
     Exact names and stale warnings keep their usual handling.
     If every reviewed score is below 50, the leading result alone can
@@ -1215,7 +1230,7 @@ snapshot content. Live recall can include hidden Markdown inside note tiers.
 brief, even when an underlying note changed.
 
 Each receipt contains `schema_version` (currently 1) and `renderer_version`
-(currently 9), `engine_version`, full Git `commit`, `project`, `as_of`, `limit`,
+(currently 11), `engine_version`, full Git `commit`, `project`, `as_of`, `limit`,
 `query_sha256` (null without an explicit query), `brief_bytes`,
 `brief_sha256`, and ordered `sources`. Each source is `{path, blob, role}`
 with a vault-relative path, full blob ID, and one of `conventions`,
