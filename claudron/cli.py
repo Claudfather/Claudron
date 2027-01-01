@@ -919,41 +919,87 @@ def cmd_new(args) -> int:
     return 0
 
 
+ASSERTERS = ("user", "agent", "tool")  #: who can assert a content: `--asserted-by` and its stdin key
+#: What `capture --update --stdin` takes. Every other field describes a whole note.
+ADDENDUM_FIELDS = ("body", "asserted_by", "run_id")
+_ADDENDUM_TAKES = ("capture --update --stdin takes one JSON object with `body` (the text) and, if needed, "
+                   "`asserted_by` (user, agent or tool) and `run_id`.")
+
+
+def _addendum_request() -> tuple[dict, str | None]:
+    """The JSON object ``capture --update --stdin`` reads, and why it can't be used (``None``: it can)."""
+    try:
+        # Decoded here: in the C and C.UTF-8 locales a plain read lets bytes through that are not UTF-8.
+        request = json.loads(sys.stdin.buffer.read().decode("utf-8"))
+    except (ValueError, RecursionError) as exc:
+        return {}, f"invalid JSON on stdin: {exc}"
+    if not isinstance(request, dict):
+        return {}, "stdin holds no JSON object"
+    body, who = request.get("body"), request.get("asserted_by")
+    others = [repr(name) for name in request if name not in ADDENDUM_FIELDS]
+    if others:
+        return request, f"an addendum has no field {', '.join(others)}"
+    if not isinstance(body, str) or not body.strip():
+        return request, "`body` is missing, empty or not a text"
+    if who is not None and who not in ASSERTERS:
+        return request, f"invalid asserted_by: {who!r}"
+    try:
+        body.encode("utf-8")
+    except UnicodeEncodeError as exc:  # a lone surrogate, which JSON can spell
+        return request, f"`body` cannot be written: {exc}"
+    return request, None
+
+
+def _capture_update(args, vault) -> int:
+    """``capture --update``: a dated addendum, its text from ``--body`` or as JSON on stdin."""
+    body, run_id, asserted_by = args.body, args.run_id, args.asserted_by
+
+    def refused(message: str, *, envelope: bool = args.stdin) -> int:
+        """Exit 2 with nothing written. ``--body`` answers on stderr alone, save for a source flag."""
+        if args.stdin:
+            message = f"{message.rstrip('.')}. {_ADDENDUM_TAKES}"
+        print(message, file=sys.stderr)
+        _log_unwritten(vault, run_id, "addendum", "rejected", message)
+        if args.json and envelope:
+            _emit_json("capture", {"action": "rejected", "path": args.update, "reason": message, "written": False},
+                       [Finding("request", "error", args.update, None, None, message)])
+        return 2
+
+    # Sources describe a whole note. An addendum has no source field.
+    if args.source_url is not None or args.source_type is not None:
+        return refused("capture --update takes --body or --stdin and cannot use --source-url or --source-type. "
+                       "Capture a separate note for a new source or use amend --stdin for a fact with evidence.",
+                       envelope=True)
+    if args.stdin:
+        if body is not None:
+            return refused("capture --update takes --body or --stdin, not both")
+        request, wrong = _addendum_request()
+        given = {key: value for key, value in request.items() if value is not None}
+        # A key counts before its flag, as for a new note.
+        run_id, asserted_by = given.get("run_id", run_id), given.get("asserted_by", asserted_by)
+        if wrong:
+            return refused(wrong)
+        body = request["body"]
+
+    note_path = vault.root / args.update
+    if not is_within_root(note_path, vault.root) or not note_path.is_file():
+        return refused(f"no such note in vault: {args.update}")
+    if not body:
+        return refused("--update requires --body")
+    try:
+        result = append_addendum(vault, note_path, body, no_commit=getattr(args, "no_commit", False),
+                                 run_id=run_id, asserted_by=asserted_by)
+    except (ScopeError, RunError) as exc:
+        return refused(str(exc))
+    _log_unwritten(vault, run_id, "addendum", result.action, result.reason)
+    return _emit_write_result(args, result)
+
+
 def cmd_capture(args) -> int:
     vault = _resolve_vault(args)
 
     if args.update is not None:
-        # Sources describe a whole note. An addendum has no source field, and
-        # this path takes its body from --body, so stdin would be discarded too.
-        if args.source_url is not None or args.source_type is not None or args.stdin:
-            message = ("capture --update takes --body and cannot use --source-url, --source-type or --stdin. "
-                       "Capture a separate note for a new source or use amend --stdin for a fact with evidence.")
-            print(message, file=sys.stderr)
-            _log_unwritten(vault, args.run_id, "addendum", "rejected", message)
-            if args.json:
-                refusal = Finding("request", "error", args.update, None, None, message)
-                _emit_json("capture", {"action": "rejected", "path": args.update,
-                                       "reason": message, "written": False}, [refusal])
-            return 2
-        note_path = vault.root / args.update
-        if not is_within_root(note_path, vault.root) or not note_path.is_file():
-            print(f"no such note in vault: {args.update}", file=sys.stderr)
-            _log_unwritten(vault, args.run_id, "addendum", "rejected", f"no such note in vault: {args.update}")
-            return 2
-        if not args.body:
-            print("--update requires --body", file=sys.stderr)
-            _log_unwritten(vault, args.run_id, "addendum", "rejected", "--update requires --body")
-            return 2
-        try:
-            result = append_addendum(vault, note_path, args.body,
-                                     no_commit=getattr(args, "no_commit", False), run_id=args.run_id,
-                                     asserted_by=args.asserted_by)
-        except (ScopeError, RunError) as exc:
-            print(str(exc), file=sys.stderr)
-            _log_unwritten(vault, args.run_id, "addendum", "rejected", str(exc))
-            return 2
-        _log_unwritten(vault, args.run_id, "addendum", result.action, result.reason)
-        return _emit_write_result(args, result)
+        return _capture_update(args, vault)
 
     if args.stdin:
         try:
@@ -1735,7 +1781,7 @@ def main(argv=None) -> int:
     p_capture.add_argument("--body", help="Note body (markdown)")
     p_capture.add_argument("--tags", help="Comma-separated tags")
     p_capture.add_argument("--kind", help="A memory home's kind (api, pattern, ...): files it one level down")
-    p_capture.add_argument("--asserted-by", choices=("user", "agent", "tool"),
+    p_capture.add_argument("--asserted-by", choices=ASSERTERS,
                            help="Who asserted the content; a person note needs `user` (#200 §2)")
     p_capture.add_argument("--owner", help="Owner (default: git user.name, then $USER)")
     cap_scope = p_capture.add_mutually_exclusive_group()
@@ -1751,7 +1797,8 @@ def main(argv=None) -> int:
     )
     p_capture.add_argument(
         "--stdin", action="store_true",
-        help="Read the finding as JSON from stdin (fields: type, title, body, tags, owner, project, fleet, source_url, source_type, run_id)",
+        help="Read the finding as JSON from stdin (fields: type, title, body, tags, owner, project, fleet, source_url, source_type, run_id); "
+             "with --update the fields are body, asserted_by and run_id",
     )
     p_capture.add_argument(
         "--run-id", metavar="ID",
@@ -1759,8 +1806,8 @@ def main(argv=None) -> int:
     )
     p_capture.add_argument(
         "--update", metavar="PATH",
-        help="Append a dated addendum to an existing note (vault-relative path) with --body. "
-             "Source flags and --stdin are for new notes only.",
+        help="Append a dated addendum to an existing note (vault-relative path). Its text comes from --body, "
+             "or as JSON with --stdin. Source flags are for new notes only.",
     )
     p_capture.add_argument(
         "--force", action="store_true",

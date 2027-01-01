@@ -346,11 +346,17 @@ once; what follows is orientation, not a second copy.
    route, `data.path` names the existing note and `data.reason` says why — pick
    an appropriate update or `--force` deliberately.
 
-There is a known gap for programmatic addenda: `capture --update` currently
-requires `--body` and does not read the `--stdin` JSON body, while the CLI
-contract requires stdin for programmatic content. Do not interpolate free text
-into a shell command. Where a fact-level update fits, `amend --stdin` provides a
-JSON write door; otherwise this gap needs an engine and contract resolution.
+Add to an existing note the same way, when `"update-stdin" in data.capabilities`:
+
+```bash
+echo '{"body":"…"}' | claudron capture --update "_shared/knowledge/neon-pool-exhaustion.md" --stdin --json
+```
+
+A long text can come from a file: `--stdin --json < addendum.json`. `asserted_by`
+and `run_id` can stand beside `body`; any other field exits 2 and nothing is
+written. An engine without the capability takes an addendum's text from `--body`
+only. Do not interpolate free text into a shell command. Where a fact-level
+update fits, `amend --stdin` provides a JSON write door.
 
 The `action` vocabulary, which values set `written`, and which one exits 1 are
 all in §capture. Do not hard-code the list from memory.
