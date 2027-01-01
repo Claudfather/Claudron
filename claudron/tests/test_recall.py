@@ -466,14 +466,16 @@ class TestHeldBack:
     def test_the_line_follows_an_unchanged_brief(self, empty_vault, capsys):
         from claudron.session import render_brief
 
+        answer = "Reset the card reader at the till"
         _held(empty_vault, "reader", self.TITLE, self.BODY)
-        _held(empty_vault, "printer", "Receipt printer", "Reset the card reader before the receipt printer.")
-        data = recall(detect(empty_vault), query=self.QUERY)
-        assert [note["title"] for note in data["notes"]] == ["Receipt printer"]
+        _held(empty_vault, "till", answer, "Reset the card reader with the power key.")
+        data = recall(detect(empty_vault), query=self.QUERY, project="none")
+        assert [note["title"] for note in data["notes"]] == [answer]
         brief = render_brief(data)
         assert self.TITLE not in brief and brief == render_brief({**data, "held_back": []})
         out, _ = self._plain(empty_vault, self.QUERY, capsys)
-        assert out.startswith(brief.split("\n")[0]) and out.split("\n\n")[-1].startswith("Held back, ")
+        assert out == (f'{brief}\n\nHeld back, perhaps it fits: "{self.TITLE}". '
+                       'See it with `claudron lookup "<title>"`.\n')
 
     def test_a_title_stays_on_one_line_and_is_cut_after_a_word(self, empty_vault, capsys):
         long = "Reset the\ncard\t reader " + "and the label printer " * 6
