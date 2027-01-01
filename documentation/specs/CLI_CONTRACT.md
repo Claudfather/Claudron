@@ -918,9 +918,12 @@ vendor source; support for unobserved events is not promised by this snippet.
     of `notes`, and whose title fits the question. The key is always there,
     with an empty list when there is nothing to name. A title fits when more
     than half of the question's content words stand in it, or when all of its
-    own, at least two, stand in the question. A word also counts when one of
-    the two is the other with a plain ending (order/ordering, but not
-    closed/closing).
+    own, at least two, stand in the question. Content words have at least
+    three letters or digits and are no filler words such as "how", "the" or
+    "can"; "over" and "after" do count. A word also counts when one of the
+    two is the other with a plain ending (order/ordering, but not
+    closed/closing). "-ed" and "-ing" only come off words of at least five
+    letters, so "used" isn't "use".
     Without `--json`, `recall` prints one line with these titles after the
     brief, or alone when there is nothing else to print. Each title is one
     line of at most 80 characters. The line is no part of the brief: it is
