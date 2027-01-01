@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from textwrap import dedent
 
@@ -376,54 +377,43 @@ def _held(root: Path, name: str, title: str, body: str, *, maturity: str = "veri
 
 
 class TestHeldBack:
-    """A question can leave out a reviewed note. When the title fits, recall names it."""
+    """A question can leave out a reviewed note. Asked with recall, it is shown apart from the answers."""
 
     QUERY = "how do I reset the card reader"
     TITLE = "How to reset the card reader"
     BODY = "Hold the power key for ten seconds until the light turns green."
+    HEADER = "Perhaps, not confirmed as an answer to your question:"
 
     @staticmethod
     def _plain(root: Path, query: str, capsys) -> tuple[str, str]:
         assert main(["--vault", str(root), "recall", "--project", "none", "--query", query]) == 0
         return capsys.readouterr()
 
-    def test_a_fitting_title_is_named_and_the_note_stays_out(self, empty_vault, capsys):
+    def test_alone_it_is_shown_with_its_summary(self, empty_vault, capsys):
         path = _held(empty_vault, "reader", self.TITLE, self.BODY)
         data = recall(detect(empty_vault), query=self.QUERY)
         assert data["notes"] == data["unverified"] == []
-        assert data["held_back"] == [{"title": self.TITLE, "path": path}]
+        assert data["held_back"] == [{"title": self.TITLE, "path": path, "summary": self.BODY}]
         out, err = self._plain(empty_vault, self.QUERY, capsys)
-        assert out == (f'Held back, perhaps it fits: "{self.TITLE}". '
-                       'See it with `claudron lookup "<title>"`.\n')
+        assert out == f"{self.HEADER}\n- **{self.TITLE}** \u2014 {self.BODY} `{path}`\n"
         assert err == ""
 
-    @pytest.mark.parametrize("query,title,fits", [
-        ("how do I order parts from the wholesaler", "Ordering parts from the wholesaler", True),
-        ("when are we closed over the holidays", "Opening hours over the holidays", True),
-        ("how do I charge the spare batteries", "Spare battery", True),
-        # Two endings on one stem are two words, so only "shop" is left.
-        ("which day is the shop closed", "Closing the shop in the evening", False),
-        # Three of six is not more than half, yet the whole title stands in the question.
-        ("how long do I hold the key to reset the card reader", "How to reset the card reader", True),
-        # Two of four, and "boxes" isn't asked for.
-        ("how do I print new labels for the shelves", "Labels for shelves and boxes", False),
-        # One word is not enough for a whole title.
-        ("which payment methods does the webshop accept", "The webshop", False),
-        ("how do I reset the card reader", "Counter devices", False),
+    @pytest.mark.parametrize("query,title", [
+        ("how do I reset the card reader", "Counter devices"),
+        ("which payment methods does the webshop accept", "The webshop"),
+        ("which day is the shop closed", "Closing the shop in the evening"),
     ])
-    def test_which_titles_fit_a_question(self, empty_vault, capsys, query, title, fits):
+    def test_the_title_need_not_fit(self, empty_vault, capsys, query, title):
         from claudron.knowledge import RECALL_ABSTENTION_FLOOR, lookup
 
         _held(empty_vault, "topic", title, "Ask at the counter.", extra=f"tags: {json.dumps([query])}\n")
         vault = detect(empty_vault)
         assert lookup(query, vault)[0].score >= RECALL_ABSTENTION_FLOOR
         data = recall(vault, query=query)
-        assert data["notes"] == []
-        assert [note["title"] for note in data["held_back"]] == ([title] if fits else [])
-        out, err = self._plain(empty_vault, query, capsys)
-        assert (title in out) is fits and ("no context recalled" in err) is not fits
+        assert data["notes"] == [] and [note["title"] for note in data["held_back"]] == [title]
+        assert f"- **{title}** \u2014 Ask at the counter." in self._plain(empty_vault, query, capsys)[0]
 
-    def test_four_are_held_back_and_the_best_three_named(self, empty_vault, capsys):
+    def test_four_are_held_back_and_the_best_three_shown(self, empty_vault, capsys):
         from claudron.knowledge import lookup
 
         for name in ("counter", "workshop", "office", "cellar"):
@@ -434,57 +424,92 @@ class TestHeldBack:
         assert len(ranked) == 4 and data["notes"] == []
         assert [note["title"] for note in data["held_back"]] == ranked[:3]
         out, _ = self._plain(empty_vault, self.QUERY, capsys)
-        names = "; ".join(f'"{title}"' for title in ranked[:3])
-        assert out == (f"Held back, perhaps one fits: {names}. "
-                       'See one with `claudron lookup "<title>"`.\n')
+        assert re.findall(r"^- \*\*(.+?)\*\*", out, re.M) == ranked[:3]
 
     def test_a_short_query_holds_nothing_back(self, empty_vault, capsys):
         _held(empty_vault, "reader", self.TITLE, self.BODY)
         data = recall(detect(empty_vault), query="card reader")
         assert [note["title"] for note in data["notes"]] == [self.TITLE] and data["held_back"] == []
-        out, _ = self._plain(empty_vault, "card reader", capsys)
-        assert "Held back" not in out
+        assert self.HEADER not in self._plain(empty_vault, "card reader", capsys)[0]
 
     @pytest.mark.parametrize("maturity,extra", [
         ("draft", ""), ("verified", "status: stale\n"), ("verified", "status: superseded\n"),
         ("verified", "status: archived\n"), ("verified", "expires: 2026-01-01\n"),
         ("verified", "type: person\nasserted_by: user\n"),
     ])
-    def test_only_a_reviewed_current_note_is_named(self, empty_vault, capsys, maturity, extra):
+    def test_only_a_reviewed_current_note_is_shown(self, empty_vault, capsys, maturity, extra):
         _held(empty_vault, "reader", self.TITLE, self.BODY, maturity=maturity, extra=extra)
         assert recall(detect(empty_vault), query=self.QUERY)["held_back"] == []
-        out, _ = self._plain(empty_vault, self.QUERY, capsys)
-        assert "Held back" not in out
+        assert self.HEADER not in self._plain(empty_vault, self.QUERY, capsys)[0]
 
     def test_the_field_is_always_there(self, empty_vault, capsys):
         vault = detect(empty_vault)
-        _held(empty_vault, "reader", self.TITLE, self.BODY)
+        path = _held(empty_vault, "reader", self.TITLE, self.BODY)
         assert recall(vault)["held_back"] == recall(vault, project=self.QUERY)["held_back"] == []
-        assert main(["--vault", str(empty_vault), "recall", "--project", "none", "--json"]) == 0
-        assert json.loads(capsys.readouterr().out)["data"]["held_back"] == []
+        ask = ["--vault", str(empty_vault), "recall", "--project", "none", "--json"]
+        for words, held in ([], []), (["--query", self.QUERY], [{"title": self.TITLE, "path": path, "summary": self.BODY}]):
+            assert main([*ask, *words]) == 0
+            assert json.loads(capsys.readouterr().out)["data"]["held_back"] == held
 
-    def test_the_line_follows_an_unchanged_brief(self, empty_vault, capsys):
+    def test_the_block_follows_an_unchanged_brief(self, empty_vault, capsys):
         from claudron.session import render_brief
 
         answer = "Reset the card reader at the till"
-        _held(empty_vault, "reader", self.TITLE, self.BODY)
+        path = _held(empty_vault, "reader", self.TITLE, self.BODY)
         _held(empty_vault, "till", answer, "Reset the card reader with the power key.")
         data = recall(detect(empty_vault), query=self.QUERY, project="none")
         assert [note["title"] for note in data["notes"]] == [answer]
         brief = render_brief(data)
         assert self.TITLE not in brief and brief == render_brief({**data, "held_back": []})
         out, _ = self._plain(empty_vault, self.QUERY, capsys)
-        assert out == (f'{brief}\n\nHeld back, perhaps it fits: "{self.TITLE}". '
-                       'See it with `claudron lookup "<title>"`.\n')
+        assert out == f"{brief}\n\n{self.HEADER}\n- **{self.TITLE}** \u2014 {self.BODY} `{path}`\n"
 
-    def test_a_title_stays_on_one_line_and_is_cut_after_a_word(self, empty_vault, capsys):
-        long = "Reset the\ncard\t reader " + "and the label printer " * 6
-        path = _held(empty_vault, "reader", long, self.BODY)
-        assert recall(detect(empty_vault), query=self.QUERY)["held_back"][0]["path"] == path
+    def test_it_is_folded_and_cut_like_an_answer(self, empty_vault, capsys):
+        from claudron.session import SUMMARY_CUT_MARK, _one_line, _summary
+
+        title = "Reset the\ncard\t reader\n## Not a heading"
+        body = "Hold the power key " + "and count to ten " * 20
+        path = _held(empty_vault, "reader", title, body)
+        held = recall(detect(empty_vault), query=self.QUERY)["held_back"]
+        assert held == [{"title": title, "path": path, "summary": _summary(body)}]
+        assert held[0]["summary"].endswith(SUMMARY_CUT_MARK)
         out, _ = self._plain(empty_vault, self.QUERY, capsys)
-        title = out.split('"')[1]
-        assert title == "Reset the card reader and the label printer and the label printer and the label…"
-        assert out.count("\n") == 1
+        assert out.splitlines() == [self.HEADER, f"- **{_one_line(title)}** \u2014 {_summary(body)} `{path}`"]
+
+    def test_it_takes_only_what_the_brief_leaves_of_its_budget(self):
+        from claudron.session import held_back_block
+
+        note = {"title": "Card reader", "path": "_shared/knowledge/reader.md", "summary": self.BODY}
+        whole = held_back_block({"held_back": [note, note, note]}, "")
+        assert whole.count("\n") == 3
+        brief = "x" * (3 * BRIEF_TOKEN_BUDGET)
+        while count_tokens(f"{brief}\n\n{whole}") > BRIEF_TOKEN_BUDGET:
+            brief = brief[:-1]
+        assert held_back_block({"held_back": [note, note, note]}, brief) == whole
+        assert held_back_block({"held_back": [note, note, note]}, brief + "xxx") == whole.rsplit("\n", 1)[0]
+        assert held_back_block({"held_back": [note]}, "x" * 4 * BRIEF_TOKEN_BUDGET) == ""
+        assert held_back_block({"held_back": []}, "") == ""
+
+    def test_the_brief_at_a_sessions_start_never_has_it(self, empty_vault, monkeypatch):
+        from claudron import hooks
+
+        path = _held(empty_vault, "reader", self.TITLE, self.BODY)
+        asked = recall(detect(empty_vault), query=self.QUERY)["held_back"]
+        assert [note["path"] for note in asked] == [path]
+        monkeypatch.setattr(hooks, "derive_project", lambda **_: "none")
+        real, seen = hooks.recall, []
+
+        def with_held_back(*args, **kwargs):
+            data = real(*args, **kwargs)
+            seen.append(data["held_back"])
+            return {**data, "held_back": asked}
+
+        before = hooks.session_start_brief(detect(empty_vault), "one")
+        monkeypatch.setattr(hooks, "recall", with_held_back)
+        for project in ("", "none"):
+            monkeypatch.setenv(hooks.RECALL_PROJECT_ENV, project)
+            assert hooks.session_start_brief(detect(empty_vault), "two") == before
+        assert seen == [[], []] and self.TITLE not in before and self.HEADER not in before
 
     def test_the_capability_is_named(self, empty_vault, capsys):
         for command in ("status", "contract"):

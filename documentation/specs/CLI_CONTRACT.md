@@ -913,23 +913,19 @@ vendor source; support for unobserved events is not promised by this snippet.
     Every field of every note line is one line. A CONVENTIONS.md that is not
     reviewed is one line saying it is not shown until it is.
   - **Held-back notes.** `recall --json` adds `held_back` to `data`: up to
-    three `{title, path}`, best match first, of reviewed shared notes that
-    reached the recall floor, that the checks for explicit questions kept out
-    of `notes`, and whose title fits the question. The key is always there,
-    with an empty list when there is nothing to name. A title fits when more
-    than half of the question's content words stand in it, or when all of its
-    own, at least two, stand in the question. Content words have at least
-    three letters or digits and are no filler words such as "how", "the" or
-    "can"; "over" and "after" do count. A word also counts when one of the
-    two is the other with a plain ending (order/ordering, but not
-    closed/closing). "-ed" and "-ing" only come off words of at least five
-    letters, so "used" isn't "use".
-    Without `--json`, `recall` prints one line with these titles after the
-    brief, or alone when there is nothing else to print. Each title is one
-    line of at most 80 characters. The line is no part of the brief: it is
-    outside the brief's budget, a session's brief never has it, and it can't
-    change a snapshot receipt. It says where to look and is no answer, so open
-    the note before you use it.
+    three `{title, path, summary}`, best match first, of reviewed shared notes
+    that reached the recall floor and that the checks for explicit questions
+    kept out of `notes`. `summary` is the one an entry of `notes` has. The key
+    is always there, with an empty list when nothing was held back. Drafts
+    and stale, expired, archived and person notes are never in it.
+    Without `--json`, `recall` prints them after the brief, or alone when there
+    is nothing else to print. First comes the line
+    "Perhaps, not confirmed as an answer to your question:", then one line
+    for each with title, summary and path, folded and cut as in the brief. They
+    take only the room that the brief leaves in its budget.
+    They are no part of the brief: a session's brief never has them, and they
+    can't change a snapshot receipt. They are no answers either, so open the
+    note before you use it.
     Gate on `"recall-held-back" in status --json → data.capabilities`.
   - Gate on `"trust-aware-reads" in status --json → data.capabilities`. On an
     engine without it, `lookup` returns drafts ranked by score alone and
