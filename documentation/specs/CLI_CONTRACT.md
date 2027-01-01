@@ -786,11 +786,11 @@ vendor source; support for unobserved events is not promised by this snippet.
   isn't a home, or one that isn't a string, exits 2. A `person` note lives only
   in `_personal/person/`: `--project`/`--fleet` with one exits 2, and `capture`
   writes one only with `asserted_by: user` (`--asserted-by` or the `--stdin`
-  key), else exit 2; `capture --update` of one likewise needs `--asserted-by
+  key), else exit 2; `capture --update` of one likewise needs `asserted_by:
   user`, and `amend` refuses a fact or an alias about a person unless the user
   asserted it (`evidence.asserted_by` / `asserted_by`). The same holds for any
   reviewed note (`maturity` verified or canonical): `capture --update` of one
-  needs `--asserted-by user` (else exit 2, nothing written), and `amend` refuses
+  needs `asserted_by: user` (else exit 2, nothing written), and `amend` refuses
   a fact or an alias for one unless the user asserted it. Person notes are never
   `lookup` or `recall` results. A `--project`/`--fleet` that isn't one
   directory name (`../x`, `a/b`) exits 2.
@@ -1119,12 +1119,22 @@ vendor source; support for unobserved events is not promised by this snippet.
     leads to that note.
     A person note is linked only from another person note.
   - **A dated addendum keeps the note's original source.** `capture --update PATH`
-    takes `--body`. Combining it with `--source-url`, `--source-type` or `--stdin`
-    exits 2 before editing the note. When the individual arguments parse,
-    `--json` reports the incompatible combination with `ok: false`, an error
-    with code `request`, `data.action: "rejected"`, `data.written: false` and
-    guidance in `data.reason`. Capture a separate note for a new source or use
-    `amend --stdin` to attach evidence to a fact.
+    takes its text from `--body`, or as JSON with `--stdin`. Combining it with
+    `--source-url` or `--source-type` exits 2 before editing the note. When the
+    individual arguments parse, `--json` reports the incompatible combination
+    with `ok: false`, an error with code `request`, `data.action: "rejected"`,
+    `data.written: false` and guidance in `data.reason`. Capture a separate note
+    for a new source or use `amend --stdin` to attach evidence to a fact.
+  - **An addendum on stdin.** `capture --update PATH --stdin` reads one JSON
+    object in UTF-8: `body`, a text that is not blank, and if needed
+    `asserted_by` (`user`, `agent` or `tool`) and `run_id`, each of which counts
+    before its flag. Any other field describes a whole note. Such a field, a
+    missing or unusable value, JSON that cannot be read, or `--body` beside
+    `--stdin` exits 2 before editing the note. Every exit 2 of this form names
+    the fields it takes and is reported under `--json` as above. The addendum,
+    the commit and the answer are those of `--body`. Gate on
+    `"update-stdin" in status --json → data.capabilities`; an engine without it
+    exits 2 and writes nothing.
   - **New notes carry provenance in frontmatter.** `--source-url URL`
     and `--source-type {url,file,inline,session}` (equally, the `source_url` /
     `source_type` keys of the `--stdin` JSON) write the SCHEMA.md optional
