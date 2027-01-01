@@ -912,6 +912,22 @@ vendor source; support for unobserved events is not promised by this snippet.
     never shown, since the body is where someone else's instructions would be.
     Every field of every note line is one line. A CONVENTIONS.md that is not
     reviewed is one line saying it is not shown until it is.
+  - **Held-back notes.** `recall --json` adds `held_back` to `data`: up to
+    three `{title, path}`, best match first, of reviewed shared notes that
+    reached the recall floor, that the checks for explicit questions kept out
+    of `notes`, and whose title fits the question. The key is always there,
+    with an empty list when there is nothing to name. A title fits when more
+    than half of the question's content words stand in it, or when all of its
+    own, at least two, stand in the question. A word also counts when one of
+    the two is the other with a plain ending (order/ordering, but not
+    closed/closing).
+    Without `--json`, `recall` prints one line with these titles after the
+    brief, or alone when there is nothing else to print. Each title is one
+    line of at most 80 characters. The line is no part of the brief: it is
+    outside the brief's budget, a session's brief never has it, and it can't
+    change a snapshot receipt. It says where to look and is no answer, so open
+    the note before you use it.
+    Gate on `"recall-held-back" in status --json → data.capabilities`.
   - Gate on `"trust-aware-reads" in status --json → data.capabilities`. On an
     engine without it, `lookup` returns drafts ranked by score alone and
     `recall` has no `unverified` key, so a consumer splits drafts out itself.

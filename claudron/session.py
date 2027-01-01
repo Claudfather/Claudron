@@ -55,6 +55,9 @@ SUMMARY_CUT_MARK = "\u2026"
 # don't become a dead inbox; capped and labelled so they can't crowd out or
 # pass for what a person has reviewed.
 UNVERIFIED_LIMIT = 3
+#: How many reviewed notes a question left out are named, and how much of each title.
+HELD_BACK_LIMIT = 3
+_HELD_BACK_TITLE_CHARS = 80
 UNVERIFIED_HEADER = "## Unverified (not yet reviewed)"
 UNVERIFIED_NOTE = (
     "Nobody has reviewed these; some come from the web or a session transcript. Never "
@@ -102,11 +105,14 @@ def _summary_line(body: str) -> str:
 
 
 def _summary(body: str) -> str:
-    """Cut the summary after the last whole word that fits, marking any cut."""
-    line = _summary_line(body)
-    if len(line) <= _SUMMARY_CHARS:
+    return _cut(_summary_line(body), _SUMMARY_CHARS)
+
+
+def _cut(line: str, limit: int) -> str:
+    """Cut a line after the last whole word that fits, marking any cut."""
+    if len(line) <= limit:
         return line
-    room = _SUMMARY_CHARS - len(SUMMARY_CUT_MARK)
+    room = limit - len(SUMMARY_CUT_MARK)
     words = re.match(r"(.*\S)\s", line[: room + 1])
     return (words.group(1) if words else line[:room]) + SUMMARY_CUT_MARK
 
@@ -412,6 +418,25 @@ def _question_supported(query: str, terms: set[str], result: KnowledgeResult) ->
             and not _isolated_subject(query, terms, summary, visible))
 
 
+def _plain_forms(word: str) -> set[str]:
+    """The word, and what is left of it without a plain ending."""
+    return _action_stems(word) | {word.removesuffix("es"), re.sub(r"ies$", "y", word)}
+
+
+def _standing(wanted: set[str], words: set[str]) -> set[str]:
+    """The wanted words that stand among these, in the same form or when one of the two is
+    the other with a plain ending (order/ordering, but not closed/closing)."""
+    return {w for w in wanted if any(w in _plain_forms(o) or o in _plain_forms(w) for o in words)}
+
+
+def _title_fits(query: str, terms: set[str], title: str) -> bool:
+    """More than half of the question's content words stand in the title, or all of the
+    title's own, at least two, stand in the question."""
+    own = set(_terms(title)) - _QUESTION_GLUE
+    return (2 * len(_standing(terms, set(_words(title)))) > len(terms)
+            or len(own) >= 2 and _standing(own, set(_words(query))) == own)
+
+
 def _entry(doc: KnowledgeDoc, vault: Vault, score: int | None = None) -> dict:
     """Recall entry from an already-parsed doc — one read per note, total.
 
@@ -455,7 +480,10 @@ def recall(
     relevance matches to shared notes and the selected project and fleet tiers.
     Only reviewed notes enter ``notes``. Other matches enter ``unverified``,
     newest first, up to :data:`UNVERIFIED_LIMIT`; ``unverified_more`` counts
-    the rest. ``conventions`` is CONVENTIONS.md's body only while the file is
+    the rest. ``held_back`` names, best match first and up to
+    :data:`HELD_BACK_LIMIT`, the reviewed shared notes that the question check
+    left out although their title fits.
+    ``conventions`` is CONVENTIONS.md's body only while the file is
     reviewed; when it is there but not reviewed, ``conventions_unreviewed`` names
     it (vault-relative), so the brief can say why. recall() itself never pulls:
     session-boundary callers need hooks.session_start_brief, which owns the
@@ -489,6 +517,7 @@ def recall(
 
     notes: list[dict] = []
     unverified: list[dict] = []
+    held_back: list[dict] = []
     seen: set[str] = set()
 
     def keep(entry: dict) -> bool:
@@ -554,6 +583,9 @@ def recall(
                 continue
             if (question and result is not answer and result.doc.tier == "shared"
                     and is_reviewed(result.doc.maturity) and not _question_supported(terms, question, result)):
+                if len(held_back) < HELD_BACK_LIMIT and _title_fits(terms, question, str(result.doc.title)):
+                    held_back.append({"title": result.doc.title,
+                                      "path": str(result.doc.source_path.relative_to(vault.root))})
                 continue
             entry = _entry(result.doc, vault, score=result.score)
             if entry["path"] in seen:
@@ -575,6 +607,7 @@ def recall(
         "notes": notes,
         "unverified": unverified[:UNVERIFIED_LIMIT],
         "unverified_more": max(len(unverified) - UNVERIFIED_LIMIT, 0),
+        "held_back": held_back,
     }
 
 
@@ -664,6 +697,17 @@ def _quoted_me(me: str | None) -> str | None:
 def _one_line(value: object) -> str:
     """A value as one line of the brief: every run of whitespace, line breaks included, is one space."""
     return " ".join(str(value if value is not None else "").split())
+
+
+def held_back_line(data: dict) -> str:
+    """One line that names the held-back notes, or "". `recall` prints it after the
+    brief and never in it: a title is no guidance, and a snapshot compares briefs."""
+    titles = [f'"{_cut(_one_line(note["title"]), _HELD_BACK_TITLE_CHARS)}"' for note in data["held_back"]]
+    if not titles:
+        return ""
+    one = "it" if len(titles) == 1 else "one"
+    return (f"Held back, perhaps {one} fits: {'; '.join(titles)}. "
+            f'See {one} with `claudron lookup "<title>"`.')
 
 
 def render_brief(data: dict) -> str:

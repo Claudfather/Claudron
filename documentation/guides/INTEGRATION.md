@@ -289,7 +289,9 @@ claudron lookup --json "connection pooling"
   Ordinary body hits can appear in lookup without clearing the brief's floor. Reviewed conventions can
   appear even with no matching notes; unreviewed conventions are identified
   without their body. Drafts appear in an Unverified section without their
-  bodies. See the [trust-aware read contract](../specs/CLI_CONTRACT.md#command-specific-contracts).
+  bodies. After the brief, one line can name up to three reviewed notes that
+  recall left out although their titles fit the question.
+  See the [trust-aware read contract](../specs/CLI_CONTRACT.md#command-specific-contracts).
 - **`lookup --json`** emits the standard envelope with `data.results`. Use this
   when you need scores, paths, or your own ranking.
 - **Never parse human output.** Every command's human rendering is free to
