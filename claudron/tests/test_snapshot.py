@@ -154,6 +154,18 @@ def test_question_receipt_tracks_the_visible_correction(repo):
     assert not result["snapshot"]["sources"]
 
 
+def test_a_held_back_title_does_not_change_the_receipt(repo):
+    query = "how do I reset the card reader"
+    path = "_shared/knowledge/reader.md"
+    before = commit(repo)
+    put(repo, path, note("How to reset the card reader", "Hold the power key until the light turns green."))
+    commit(repo)
+    result = receipt(repo, query=query, compare_to=before)
+    assert [held["path"] for held in recall(detect(repo), query=query, as_of=AS_OF)["held_back"]] == [path]
+    assert result["comparison"]["changed"] is False
+    assert result["snapshot"]["sources"] == []
+
+
 def test_nested_scaffold_symlink_and_review_roles(repo):
     put(repo, "system/.claudron-system", "")
     put(repo, "system/fleet/fleet.yaml", "name: fleet\n")
