@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "claudron"
-version = "0.13.0"
+version = "0.14.0"
 description = "Portable Markdown knowledge engine for people and agents"
 authors = [{ name = "Chris Rogers" }]
 readme = "README.md"

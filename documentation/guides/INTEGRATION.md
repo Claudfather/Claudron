@@ -282,8 +282,10 @@ claudron lookup --json "connection pooling"
 ```
 
 - **`recall`** emits markdown on stdout, budget-capped, intended to be injected
-  verbatim into an agent's context. The relevance pass **abstains** below 50. A project name
-  searches indexed fields only. An explicit query can also search bodies when
+  verbatim into an agent's context. The relevance pass **abstains** below 50, with
+  one exception: for an explicit question, the leading shared note can qualify
+  below that when it is reviewed and its title and current summary answer it.
+  A project name searches indexed fields only. An explicit query can also search bodies when
   indexed matches fall below 50. Exact titles and aliases still work, including
   short names. Other matches use whole words and ignore common prose words.
   Ordinary body hits can appear in lookup without clearing the brief's floor. Reviewed conventions can

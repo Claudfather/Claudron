@@ -15,7 +15,7 @@ For development, use `python -m pip install -e '.[dev]'` and run `python -m pyte
 For a reproducible released install, pin a [GitHub tag](https://github.com/Claudfather/Claudron/tags).
 
 ```bash
-python -m pip install 'git+https://github.com/Claudfather/Claudron.git@v0.13.0'
+python -m pip install 'git+https://github.com/Claudfather/Claudron.git@v0.14.0'
 ```
 
 Starting with `v0.12.0`, `claudron contract --json` reports
