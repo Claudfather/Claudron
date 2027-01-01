@@ -61,6 +61,7 @@ CAPABILITIES: tuple[str, ...] = (
     "subjects-since",  # subjects --since: the notes created in a window, newest first, with the day
     "page",          # page: one project's decisions as a page of Markdown, writing nothing
     "lookup-choices",  # lookup --choices / --select PATH: scoped reviewed source previews
+    "recall-held-back",  # recall --json: `held_back` names reviewed notes that a question left out
     "update-stdin",  # `capture --update PATH --stdin`: an addendum's text as JSON on stdin
 )
 

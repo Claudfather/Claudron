@@ -66,7 +66,7 @@ from .amend import AmendError, AmendResult, amend
 from .runs import RunError, revert_run
 from .page import decisions_page, left_out_words, render as render_page
 from .subjects import created_since, resolve, subjects
-from .session import _summary, derive_project, recall, render_brief
+from .session import _summary, derive_project, held_back_line, recall, render_brief
 from .sync import SyncError, check, escape_controls, left_behind_line, pull_ff_only, run_git, sync
 
 
@@ -1169,9 +1169,9 @@ def cmd_recall(args) -> int:
         _emit_json("recall", data)
         return 0
 
-    brief = render_brief(data)
-    if brief:
-        print(brief)
+    answer = "\n\n".join(part for part in (render_brief(data), held_back_line(data)) if part)
+    if answer:
+        print(answer)
     else:
         # Abstention: inject nothing rather than something (stderr only).
         print("no context recalled", file=sys.stderr)
