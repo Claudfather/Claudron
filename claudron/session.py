@@ -23,6 +23,7 @@ from .knowledge import (
     _terms, _words, fenced_lines, lookup, walk_knowledge_tier,
 )
 from .schema import MATURITY_VALUES, count_tokens, has_conflict_markers, is_reviewed, parse_note, vocab_value
+from .sync import SyncError, run_git
 from .vault import PERSONAL_HUB, Vault, _is_identity_root, is_vault_file, read_vault_text
 
 # Whole-brief hard cap, in schema.count_tokens's unit and checked on the brief as it is
@@ -513,7 +514,9 @@ def recall(
             else:
                 conventions_unreviewed = str(conv_path.relative_to(vault.root))
 
-    me = _quoted_me(_about_me(vault, as_of=effective_day)) if include_personal else None
+    me = _about_me(vault, as_of=effective_day) if include_personal else None
+    me_left_out = me is not None and _me_added_by_another(vault)
+    me = None if me_left_out else _quoted_me(me)
 
     notes: list[dict] = []
     unverified: list[dict] = []
@@ -604,6 +607,7 @@ def recall(
         "conventions_unreviewed": conventions_unreviewed,
         "conventions_unreadable": conventions_unreadable,
         "me": me,
+        "me_left_out": me_left_out,
         "notes": notes,
         "unverified": unverified[:UNVERIFIED_LIMIT],
         "unverified_more": max(len(unverified) - UNVERIFIED_LIMIT, 0),
@@ -662,6 +666,53 @@ def _about_me(vault: Vault, *, as_of: date) -> str | None:
                 pending = None
             out.append(line)
     return "\n".join(out).strip() or None
+
+
+#: What the brief says in the note's place when git names another address for who added it.
+ME_LEFT_OUT = (
+    "The about-me note in this vault was written by somebody else, so it is left out. "
+    "If it is yours, add a line to `.mailmap` at the top of the vault's repository: "
+    "`Name <address you use here> <address that added it>`."
+)
+#: Each git read behind that gets this long; a slower one counts as no answer.
+_ME_GIT_SECONDS = 2
+#: ``git log`` with the settings that change which commit is read, or add lines of their own, pinned
+#: over the person's own.
+_ME_LOG = ("-c", "log.follow=false", "-c", "log.showRoot=true", "-c", "log.showSignature=false", "log")
+
+
+def _me_added_by_another(vault: Vault) -> bool:
+    """Whether git shows that somebody else than this computer's git address added the about-me note.
+
+    The newest commit that added the file decides, so a later edit by anybody changes nothing. The
+    adding address counts as written and after ``.mailmap``; this computer's own count as written.
+    An address that ends in ``.invalid`` names nobody: the first later commit on the file under
+    another one counts instead. A note no commit holds now, a
+    shallow clone's oldest commit, a vault without git, no address here or a read that fails: False.
+    """
+    path = ME_NOTE.as_posix()
+    try:
+        added = run_git(vault.root, *_ME_LOG, "-1", "--diff-filter=AD", "--name-status",
+                        "--format=%H%x09%ae%x09%aE%x09%D", "--", path, timeout=_ME_GIT_SECONDS)
+        said = [line for line in added.stdout.lower().splitlines() if line]
+        if added.returncode or not said or not said[-1].startswith("a\t"):
+            return False
+        commit, *who, refs = said[-2].split("\t")
+        if "grafted" in refs:
+            return False
+        if who[-1].endswith(".invalid"):
+            later = run_git(vault.root, *_ME_LOG, "--reverse", "--format=%ae%x09%aE", f"{commit}..HEAD",
+                            "--", path, timeout=_ME_GIT_SECONDS)
+            pairs = [line.split("\t") for line in later.stdout.lower().splitlines()]
+            who = next((pair for pair in pairs if not pair[-1].endswith(".invalid")), [])
+            if later.returncode or not who:
+                return False
+        mine = run_git(vault.root, "config", "--get-regexp", r"^(user|author)\.email$", timeout=_ME_GIT_SECONDS)
+    except (SyncError, UnicodeError):
+        return False
+    # One line a setting, the one git applies last: ``user.email`` and, where set, ``author.email``.
+    here = dict(pair for pair in (line.split(None, 1) for line in mine.stdout.lower().splitlines()) if len(pair) == 2)
+    return not mine.returncode and bool(here) and not set(here.values()) & set(who)
 
 
 def _quoted_me(me: str | None) -> str | None:
@@ -755,6 +806,8 @@ def render_brief_with_sources(
     if data.get("me"):
         block = "## About me\n\n" + data["me"]
         sections.append(block)
+    elif data.get("me_left_out"):
+        sections.append("## About me\n\n" + ME_LEFT_OUT)
 
     header = "## Recalled context" + (
         f" — {_one_line(data['project'])}" if data["project"] else ""

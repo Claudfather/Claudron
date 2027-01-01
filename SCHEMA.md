@@ -399,7 +399,9 @@ takes, unchanged. Every home is a type.
   A reviewed note typed `person` at `_personal/person/me.md` can appear in
   the operator's brief under **About me**. The renderer budgets that section
   separately, quotes each line, and renders its headings as bold labels.
-  Recall omits the section in snapshot mode or when `BOT_NAME` is set.
+  Recall omits the section in snapshot mode or when `BOT_NAME` is set, and says in
+  its place that the note is left out when git names somebody else as the one
+  who added the file.
   Set `BOT_NAME` for bot sessions. Writers are responsible for avoiding
   evaluative claims about a person.
 - A vault extends kinds freely (they are open); extending homes waits for
