@@ -752,6 +752,16 @@ def lookup(
     return results[:limit]
 
 
+def external_withheld(query: str, vault: "Vault", **search) -> int:
+    """How many external drafts the same :func:`lookup` would add with ``include_external``,
+    within its limit: matches left out for that reason alone. A second search, made only
+    when the index lists such a draft."""
+    entries = ensure_index(vault).get("entries", [])
+    if not any(trust_class(e.get("maturity", ""), e.get("source_type", "")) == "external" for e in entries):
+        return 0
+    return sum(hit.doc.trust == "external" for hit in lookup(query, vault, include_external=True, **search))
+
+
 def _rank_key(maturity: str, source_type: str, score: int, tier: str, path: str, exact_paths: set[str]) -> tuple:
     """Relevant reviewed, exact authored, weak reviewed, other authored, external."""
     trust = trust_class(maturity, source_type)

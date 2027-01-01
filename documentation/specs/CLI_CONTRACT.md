@@ -838,6 +838,11 @@ vendor source; support for unobserved events is not promised by this snippet.
     rank first, with unrated notes ahead of drafts at equal score (#247).
     An **`external`** draft is withheld unless
     **`--include-external`**, and an included one ranks after every other note.
+    When a lookup without the flag leaves matching ones out for that reason
+    alone, it says how many on stderr and names none. `lookup --json` has the
+    number in `data` as `external_withheld`: how many the flag would add within
+    the same `--limit`, 0 when there are none or the flag is set. `--choices`
+    and `--select` don't count them.
     Ordinary lookup includes authored drafts, labelled `(draft)`. An included
     external one, `(unverified draft)`. Plain `subjects` and `resolve` output
     labels a candidate the same way.

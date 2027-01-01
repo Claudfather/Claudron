@@ -12,7 +12,9 @@ the *top* score on purpose: ranking alone would put them first.
 
 from __future__ import annotations
 
+import io
 import json
+import sys
 from pathlib import Path
 
 import pytest
@@ -344,6 +346,83 @@ def test_lookup_text_labels_drafts(vault, capsys):
     main(["--vault", str(vault.root), "lookup", "rate", "limits", "--limit", "10", "--include-external"])
     out = capsys.readouterr().out
     assert "(draft)" in out and "(unverified draft)" in out
+
+
+class TestWithheldExternal:
+    """Plain lookup leaves out drafts from sessions and web pages, and says how many."""
+
+    @staticmethod
+    def _lookup(root: Path, capsys, *extra: str) -> tuple[str, str, dict]:
+        args = ["--vault", str(root), "lookup", "rate", "limits", *extra]
+        assert main(args) == 0
+        out, err = capsys.readouterr()
+        assert main([*args, "--json"]) == 0
+        return out, err, json.loads(capsys.readouterr().out)["data"]
+
+    @pytest.mark.parametrize("sources,line", [
+        ([], ""),
+        (["session"], "1 draft from a session or web page not shown: --include-external\n"),
+        (["session", "url"], "2 drafts from sessions or web pages not shown: --include-external\n"),
+    ])
+    def test_it_says_how_many_and_nothing_else_about_them(self, empty_vault, capsys, sources, line):
+        _note(empty_vault, "ours", "Rate limits", maturity="verified")
+        for n, source in enumerate(sources):
+            _note(empty_vault, f"hidden-{n}", f"Rate limits seen {n}", maturity="draft", source_type=source)
+        out, err, data = self._lookup(empty_vault, capsys)
+        assert err == line and "Rate limits" in out and "hidden" not in out + err and "seen" not in out + err
+        assert [hit["title"] for hit in data["results"]] == ["Rate limits"]
+        assert data["external_withheld"] == len(sources)
+
+    def test_it_stands_beside_no_results(self, empty_vault, capsys):
+        _note(empty_vault, "hidden", "Rate limits", maturity="draft", source_type="session")
+        out, err, data = self._lookup(empty_vault, capsys)
+        assert out == "" and err == ("no results for 'rate limits'\n"
+                                     "1 draft from a session or web page not shown: --include-external\n")
+        assert data["results"] == [] and data["external_withheld"] == 1
+
+    def test_on_one_pipe_it_stands_under_the_results(self, empty_vault, monkeypatch):
+        _note(empty_vault, "ours", "Rate limits", maturity="verified")
+        _note(empty_vault, "hidden", "Rate limits seen", maturity="draft", source_type="session")
+        pipe = io.BytesIO()
+        monkeypatch.setattr(sys, "stdout", io.TextIOWrapper(pipe, encoding="utf-8"))
+        monkeypatch.setattr(sys, "stderr", io.TextIOWrapper(pipe, encoding="utf-8", write_through=True))
+        assert main(["--vault", str(empty_vault), "lookup", "rate", "limits"]) == 0
+        sys.stdout.flush()
+        first, last = pipe.getvalue().decode().splitlines()
+        assert "ours.md" in first and last.endswith("not shown: --include-external")
+
+    def test_with_the_flag_there_is_no_line(self, empty_vault, capsys):
+        _note(empty_vault, "hidden", "Rate limits", maturity="draft", source_type="session")
+        out, err, data = self._lookup(empty_vault, capsys, "--include-external")
+        assert "Rate limits" in out and err == "" and data["external_withheld"] == 0
+
+    @pytest.mark.parametrize("extra", [
+        "status: archived\n", "expires: 2026-01-01\n", "type: person\n", "maturity: verified\n", "title: Opening hours\n",
+    ])
+    def test_a_draft_left_out_or_shown_for_another_reason_is_not_counted(self, empty_vault, capsys, extra):
+        fields = dict(line.split(": ", 1) for line in (
+            "title: Rate limits\ntype: knowledge\nstatus: current\nmaturity: draft\nsource_type: session\n" + extra
+        ).splitlines())
+        header = "".join(f"{key}: {value}\n" for key, value in fields.items())
+        (empty_vault / "_shared/knowledge/hidden.md").write_text(f"---\n{header}---\n\nAsk at the counter.\n")
+        _, err, data = self._lookup(empty_vault, capsys)
+        assert "--include-external" not in err and data["external_withheld"] == 0
+
+    def test_the_number_is_what_the_flag_adds_within_the_limit(self, empty_vault, capsys):
+        for n in range(2):
+            _note(empty_vault, f"ours-{n}", f"Rate limits {n}", maturity="verified")
+            _note(empty_vault, f"hidden-{n}", f"Rate limits seen {n}", maturity="draft", source_type="session")
+        for limit, withheld in (2, 0), (3, 1), (10, 2):
+            data = self._lookup(empty_vault, capsys, "--limit", str(limit))[2]
+            shown = self._lookup(empty_vault, capsys, "--limit", str(limit), "--include-external")[2]
+            assert data["external_withheld"] == withheld == len(shown["results"]) - len(data["results"])
+
+    def test_choices_stay_as_they_are(self, empty_vault, capsys):
+        _note(empty_vault, "ours", "Rate limits", maturity="verified")
+        _note(empty_vault, "hidden", "Rate limits seen", maturity="draft", source_type="session")
+        for extra in ["--choices"], ["--select", "_shared/knowledge/ours.md"]:
+            _, err, data = self._lookup(empty_vault, capsys, *extra)
+            assert err == "" and set(data) == {"query", "results"}
 
 
 def test_capture_accepts_the_session_source_type(vault, capsys):

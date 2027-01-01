@@ -51,6 +51,7 @@ from .hooks import (
 from .knowledge import (
     build_index,
     ensure_index,
+    external_withheld,
     link_report,
     load_index,
     refresh_index,
@@ -400,6 +401,14 @@ def cmd_status(args) -> int:
 _TRUST_LABEL = {"draft": "  (draft)", "external": "  (unverified draft)"}
 
 
+def _print_withheld(count: int) -> None:
+    """Say on stderr how many drafts a plain lookup left out; stdout stays the results."""
+    if count:
+        drafts = "1 draft from a session or web page" if count == 1 else f"{count} drafts from sessions or web pages"
+        sys.stdout.flush()  # the line belongs under the results, also when both streams share a pipe
+        print(f"{drafts} not shown: --include-external", file=sys.stderr)
+
+
 def cmd_lookup(args) -> int:
     choosing = args.choices or args.select is not None
     if choosing and (args.limit < 1 or args.include_archived or args.include_expired or args.include_external):
@@ -407,17 +416,17 @@ def cmd_lookup(args) -> int:
         return 2
     vault = _resolve_vault(args)
     query = " ".join(args.query)
-    results = lookup(
-        query,
-        vault,
-        project=args.project,
-        fleet=args.fleet,
-        restrict_tiers=choosing,
-        limit=args.limit,
-        include_archived=args.include_archived,
-        include_expired=args.include_expired,
-        include_external=args.include_external,
-    )
+    search = {
+        "project": args.project,
+        "fleet": args.fleet,
+        "limit": args.limit,
+        "include_archived": args.include_archived,
+        "include_expired": args.include_expired,
+    }
+    results = lookup(query, vault, restrict_tiers=choosing, include_external=args.include_external, **search)
+    # A number and never a title: nobody reviewed them. --choices and --select refuse the flag.
+    withheld = 0 if choosing or args.include_external else external_withheld(query, vault, **search)
+    count = {} if choosing else {"external_withheld": withheld}
 
     if choosing:
         # Recheck the same ranked window. A selection is an identifier in the
@@ -430,11 +439,12 @@ def cmd_lookup(args) -> int:
 
     if not results:
         if args.json:
-            _emit_json("lookup", {"query": query, "results": []})
+            _emit_json("lookup", {"query": query, "results": [], **count})
         elif args.select is not None:
             print("Selected source is unavailable. Run lookup --choices again.", file=sys.stderr)
         else:
             print(f"no results for '{query}'", file=sys.stderr)
+            _print_withheld(withheld)
         return 0
 
     if args.json:
@@ -457,6 +467,7 @@ def cmd_lookup(args) -> int:
                     }
                     for r in results
                 ],
+                **count,
             },
         )
         return 0
@@ -469,6 +480,7 @@ def cmd_lookup(args) -> int:
         print(escape_controls(line) if choosing else line)
         if args.select is not None:
             print("  " + escape_controls(_summary(r.doc.body)))
+    _print_withheld(withheld)
     return 0
 
 
