@@ -658,8 +658,9 @@ def lookup(
     implicit queries where an O(vault) scan would mostly be discarded. A
     restricted search opens matches only from the shared and selected tiers.
     A limit of None returns all eligible matches. Searches that follow each other
-    can share ``read``, an empty dict at first: it keeps the index and the notes
-    of the full-text fallback, so the next one doesn't collect them again.
+    can share ``read``, an empty dict at first: it keeps the index, the matches
+    opened from it and the notes of the full-text fallback, so the next one
+    doesn't open a match or collect the fallback's notes a second time.
     """
     effective_day = as_of or date.today()
     read = {} if read is None else read
@@ -711,7 +712,9 @@ def lookup(
         ):
             break
         doc_path = vault.root / entry["path"]
-        doc = _parse_doc(doc_path, entry.get("tier", "shared"), vault.root)
+        if doc_path not in read:
+            read[doc_path] = _parse_doc(doc_path, entry.get("tier", "shared"), vault.root)
+        doc = read[doc_path]
         # A warm index can still describe a note's old status or maturity.
         # Check the file we will actually return before accepting its score.
         if doc is None or vocab_value(doc.note_type) == "person" or _is_doc_excluded(

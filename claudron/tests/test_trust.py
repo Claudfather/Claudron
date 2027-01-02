@@ -432,6 +432,21 @@ class TestWithheldExternal:
         out, err = capsys.readouterr()
         assert "ours.md" in out and err.startswith("1 draft ") and sorted(seen) == sorted(set(seen))
 
+    def test_the_number_opens_no_match_a_second_time(self, empty_vault, monkeypatch):
+        """Also where one of the words stands in every title, so that each note is a weak match."""
+        from claudron import knowledge
+
+        for n in range(12):
+            _note(empty_vault, f"ours-{n}", f"Rate table {n}", maturity="verified")
+        _note(empty_vault, "hidden", "Rate limits seen", maturity="draft", source_type="session")
+        opened, read, real = [], {}, knowledge._parse_doc
+        monkeypatch.setattr(knowledge, "_parse_doc", lambda path, *a: opened.append(path.stem) or real(path, *a))
+        vault = detect(empty_vault)
+        assert len(lookup("rate limits", vault, limit=20, read=read)) == 12
+        opened.clear()
+        assert knowledge.external_withheld("rate limits", vault, limit=20, read=read) == 1
+        assert opened == ["hidden"]
+
     def test_choices_stay_as_they_are(self, empty_vault, capsys):
         _note(empty_vault, "ours", "Rate limits", maturity="verified")
         _note(empty_vault, "hidden", "Rate limits seen", maturity="draft", source_type="session")
