@@ -374,15 +374,15 @@ def capture(
     check_run_id(run_id, no_commit=no_commit)  # refused before anything is written
     if note_type not in TYPES:
         # Guard before any type-keyed access — validate_note owns the E002
-        # message but runs after composition, which would KeyError first.
-        return _rejected(
-            validate_note(
-                {"title": title, "type": note_type, "created": "1970-01-01"},
-                body,
-                strict=True,
-                path=f"{slugify(title)}.md",
-            )
+        # message but runs after composition, which would KeyError first. No note
+        # has a place or a shape yet, so W109 and W103 say nothing here.
+        refused = validate_note(
+            {"title": title, "type": note_type, "created": "1970-01-01"},
+            body,
+            strict=True,
+            path=f"{slugify(title)}.md",
         )
+        return _rejected([f for f in refused if f.code not in ("W103", "W109")])
 
     if vocab_value(note_type) == "person" and asserted_by != "user":
         # #200 §2: what a note says about a person is the user's to assert, never an agent's inference.

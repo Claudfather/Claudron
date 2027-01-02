@@ -42,16 +42,18 @@ context (E2 `recall`), so a stray progress line on stdout becomes garbage in
 a session brief. A parametrized channel-discipline test enforces this across
 the command table.
 
-A line that `lookup`, `related`, `subjects`, `resolve` or `recall` prints for a
-note, in a session's brief too, is plain text: a control character in the
-note's title, or in anything else of the note on that line, is written as its
-escape (`\x1b`, `\r`, `\n`). That means Unicode category Cc and the line and
-paragraph separators (`\u2028`). `recall` and a brief print a space for a line
-break or a tab. The same goes for a finding of `validate`, a broken link in
-`links`, and the line in which `capture` names a note that already covers the
-new one; only `validate`'s E004 keeps its line breaks and tabs, because it
-quotes a header that can't be read. `--json` gives each value as the note has
-it.
+The line that a command prints for a note is plain text: a control character
+in the note's title or path, or in anything else of the note on that line, is
+written as its escape (`\x1b`, `\r`, `\n`). That means Unicode category Cc and
+the line and paragraph separators (`\u2028`). It holds for `lookup`, `related`,
+`links`, `subjects`, `resolve`, `recall`, `review`, `tags`, `promote`, `capture`
+and `amend`, for the line of a note in a session's brief, and where `status`,
+`index --navigation`, `doctor` or `revert-run` names one. `recall` and a brief
+print a space for a line break or a tab. A finding, of `validate` for example,
+is printed the same way; only E004 keeps its line breaks and tabs, because it
+quotes a header that can't be read. Two texts are no line of a note and keep
+their own characters in a brief: `CONVENTIONS.md` and the about-me note.
+`--json` gives each value as the note has it.
 
 ## `--json` envelope
 

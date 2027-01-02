@@ -28,10 +28,10 @@ def _note(root: Path, path: str, title: str, note_type: str, body: str = "Tea at
     return note
 
 
-def _codes(note_type: str, path: str, status: str = "current") -> list[str]:
+def _codes(note_type: str, path: str, status: str = "current", body: str = "Kim.") -> list[str]:
     header = {"title": "Kim", "type": note_type, "status": status, "owner": "t", "created": "2026-09-01",
               "updated": "2026-09-01"}
-    return [finding.code for finding in validate_note(header, "Kim.", strict=False, path=path)]
+    return [finding.code for finding in validate_note(header, body, strict=False, path=path)]
 
 
 @SPELLED
@@ -83,6 +83,12 @@ def test_validate_checks_the_status_of_a_type_in_other_capitals():
     assert _codes("nonsense", "_shared/knowledge/kim.md", "nonsense") == ["E002"]
 
 
+@pytest.mark.parametrize("spelled", ["Knowledge", "RUNBOOK"])
+def test_validate_checks_such_a_note_for_the_shape_of_a_skill(spelled: str):
+    assert _codes(spelled, "_shared/knowledge/kim.md", body="## Usage\n\nRun it.") == ["E002", "W103"]
+    assert _codes("nonsense", "_shared/knowledge/kim.md", body="## Usage\n\nRun it.") == ["E002"]
+
+
 @SPELLED
 def test_the_place_for_a_new_note_goes_by_the_type(empty_vault: Path, spelled: str):
     vault = detect(empty_vault)
@@ -91,10 +97,12 @@ def test_the_place_for_a_new_note_goes_by_the_type(empty_vault: Path, spelled: s
         resolve_target_dir(vault, spelled, project="atlas")
 
 
-def test_a_capture_with_another_spelling_is_refused_as_before(empty_vault: Path):
-    result = capture(detect(empty_vault), note_type="Knowledge", title="Tea", body="At four.", owner="t", no_commit=True)
-    assert result.action == "rejected" and "E002" in [finding.code for finding in result.errors]
-    assert not list((empty_vault / "_shared").rglob("*.md"))
+@pytest.mark.parametrize("given", ["Knowledge", "Person", "nonsense"])
+def test_a_capture_with_another_spelling_is_refused_as_before(empty_vault: Path, given: str):
+    result = capture(detect(empty_vault), note_type=given, title="Tea", body="## Usage\n\nAt four.", owner="t",
+                     no_commit=True)
+    assert result.action == "rejected" and not list(empty_vault.rglob("tea*.md"))
+    assert [finding.code for finding in result.errors] == ["E001", "E002", "W101", "E007"]  # not W103, not W109
 
 
 @SPELLED
