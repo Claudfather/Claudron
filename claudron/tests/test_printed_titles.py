@@ -72,3 +72,31 @@ def test_every_other_title_is_printed_as_it_is(empty_vault: Path, capsys, title:
     for words in (["lookup", "tea rules", "--project", "atlas"], ["subjects"], ["resolve", "--name", "tea rules"],
                   ["recall", "--project", "atlas"]):
         assert title in _said(empty_vault, capsys, *words), words
+
+
+def test_validate_names_a_title_two_notes_share_as_plain_text(vault: Path, capsys):
+    _note(vault, "_shared/knowledge/tea-again.md", MARKED, "maturity: verified")
+    assert f"'{SHOWN.lower()}' is claimed by 2 notes" in _said(vault, capsys, "validate")
+    messages = [finding["message"] for finding in json.loads(_said(vault, capsys, "validate", "--json"))["warnings"]]
+    assert [message for message in messages if MARKED.lower() in message]
+
+
+def test_validate_quotes_an_unreadable_header_over_several_lines(vault: Path, capsys):
+    (vault / "_shared/knowledge/odd.md").write_text("---\ntitle: Tea: at four: here\n\ttype: knowledge\n---\n\nTea.\n")
+    assert main(["--vault", str(vault), "validate"]) == 1
+    said = capsys.readouterr().out
+    assert "\n    title: Tea: at four: here\n" in said and "\\n" not in said
+
+
+def test_links_names_a_broken_link_as_plain_text(vault: Path, capsys):
+    _note(vault, "_shared/knowledge/cups.md", "Cups", "maturity: verified", body=f"See [[{MARKED} gone]].")
+    assert f"  [[{SHOWN} gone]]  " in _said(vault, capsys, "links")
+    broken = json.loads(_said(vault, capsys, "links", "--json"))["data"]["broken"]
+    assert [row["target"] for row in broken] == [f"{MARKED} gone"]
+
+
+def test_capture_names_the_note_that_covers_it_as_plain_text(vault: Path, capsys):
+    again = ["capture", "--type", "knowledge", "--title", MARKED, "--body", "At five.", "--no-commit"]
+    assert main(["--vault", str(vault), *again]) == 0
+    assert f"'{SHOWN}' already covers this" in capsys.readouterr().err
+    assert f"'{MARKED}' already covers this" in json.loads(_said(vault, capsys, *again, "--json"))["data"]["reason"]

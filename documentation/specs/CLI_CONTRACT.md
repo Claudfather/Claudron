@@ -47,7 +47,11 @@ note, in a session's brief too, is plain text: a control character in the
 note's title, or in anything else of the note on that line, is written as its
 escape (`\x1b`, `\r`, `\n`). That means Unicode category Cc and the line and
 paragraph separators (`\u2028`). `recall` and a brief print a space for a line
-break or a tab. `--json` gives each value as the note has it.
+break or a tab. The same goes for a finding of `validate`, a broken link in
+`links`, and the line in which `capture` names a note that already covers the
+new one; only `validate`'s E004 keeps its line breaks and tabs, because it
+quotes a header that can't be read. `--json` gives each value as the note has
+it.
 
 ## `--json` envelope
 

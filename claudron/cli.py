@@ -538,7 +538,7 @@ def cmd_links(args) -> int:
             print(f"broken links ({len(report['broken'])}):")
             for b in report["broken"]:
                 named = f"  ({b['relation']})" if "relation" in b else ""
-                print(f"  [[{b['target']}]]  ← {b['src']}{named}")
+                _print_row(f"  [[{b['target']}]]  ← {b['src']}{named}")
         else:
             print("broken links: none")
     if show_orphans:
@@ -1147,7 +1147,7 @@ def _emit_write_result(args, result) -> int:
             # stderr, not stdout: stdout carries the payload a caller parses.
             print(f"[{w.code}] {w.severity} — {w.message}", file=sys.stderr)
         if result.action.startswith("suggest_"):
-            print(result.reason, file=sys.stderr)
+            print(escape_controls(result.reason), file=sys.stderr)
             print("note: nothing written — this is a dedup suggestion, not a "
                   "save (re-run with --update or --force)", file=sys.stderr)
     return 0
@@ -1462,8 +1462,10 @@ def cmd_validate(args) -> int:
         return 1 if errors else 0
 
     for f in findings:
-        loc = f.path + (f":{f.line}" if f.line else "")
-        print(f"[{f.code}] {f.severity} {loc} — {f.message}")
+        loc = escape_controls(f.path) + (f":{f.line}" if f.line else "")
+        # E004 quotes the header it can't read over several lines; any other finding is one line.
+        message = f.message if f.code == "E004" else escape_controls(f.message)
+        print(f"[{f.code}] {f.severity} {loc} — {message}")
     print(
         f"{len(errors)} error(s), {len(warnings)} warning(s)"
         + (" [strict]" if strict else ""),
