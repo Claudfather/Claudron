@@ -108,7 +108,7 @@ def in_person_dir(path: str | Path) -> bool:
 
 def is_person_note(fm: dict | None, path: str | Path) -> bool:
     """The one person predicate (#200 §2): typed ``person``, or sitting where person notes live."""
-    return bool(fm) and fm.get("type") == "person" or in_person_dir(path)
+    return bool(fm) and vocab_value(fm.get("type")) == "person" or in_person_dir(path)
 
 #: The closed relation set (#200 §2): sub-concepts are relations, never directories. Each is a
 #: frontmatter list of wikilinks; `supersedes` was already a field.
@@ -247,7 +247,7 @@ TRUST_CLASSES = ("trusted", "draft", "external")
 
 
 def vocab_value(value: object) -> str:
-    """A ``maturity`` or ``source_type`` value as the rules read it: lower case, with no
+    """A ``type``, ``maturity`` or ``source_type`` value as the rules read it: lower case, with no
     blanks anywhere, so ``Draft``, ``draft `` and ``DRAFT`` are one value. ``None`` is ``""``."""
     return "".join(str(value if value is not None else "").split()).lower()
 
@@ -637,7 +637,8 @@ def validate_note(
             f"unknown type '{note_type}' (valid: {', '.join(TYPES)})",
             field="type",
         )
-        note_type = None  # type-dependent checks can't run
+        known = vocab_value(note_type)  # the rest of the checks read it as every command does
+        note_type = known if known in TYPES else None
 
     status = fm.get("status")
     if isinstance(status, (list, dict, set)):  # no word at all: a status outside the vocabulary

@@ -133,7 +133,7 @@ def _read_project(vault: Vault, page: Page, since: date | None) -> tuple[list[_N
             page.left_out["unreadable"] += 1
             continue
         entry = index_entry(header, body, md, tier, vault.root)
-        if entry["type"] != page.type:
+        if vocab_value(entry["type"]) != page.type:
             continue
         note = _Note(entry, header, body, _day(header.get("created")))
         if since and note.day is None:

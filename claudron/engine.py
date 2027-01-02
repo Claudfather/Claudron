@@ -221,6 +221,7 @@ def resolve_target_dir(
         if scope is not None and (not isinstance(scope, str) or not scope.strip() or Path(scope).name != scope
                                   or scope in (".", "..")):
             raise ScopeError(f"scope {scope!r} escapes the vault root: a scope is one directory name")
+    note_type = vocab_value(note_type)
     if kind is not None and not isinstance(kind, str):
         raise ScopeError(f"kind must be a string, not {type(kind).__name__}")
     if kind and kind.strip() and note_type not in HOMES:
@@ -305,7 +306,7 @@ def _free_slug(base: Path, slug: str) -> Path:
 
 
 def _tier_label(project: str | None, fleet: str | None, note_type: str = "") -> str:
-    if note_type == "person":
+    if vocab_value(note_type) == "person":
         return "personal"
     if project:
         return f"project:{project}"
@@ -321,8 +322,8 @@ def _link_name(path: str, entries: list[dict], newcomer: dict) -> str | None:
     reaches, or a person note: only another person note may name one, so none
     reaches a shared search through a link)."""
     note = next(e for e in entries if e.get("path") == path)
-    personal = note.get("tier") == "personal" or note.get("type") == "person"
-    if personal and newcomer.get("type") != "person":
+    personal = note.get("tier") == "personal" or vocab_value(note.get("type")) == "person"
+    if personal and vocab_value(newcomer.get("type")) != "person":
         return None
     index = build_resolution_index([*entries, newcomer])
     given = newcomer["relations"].get("related", [])
@@ -373,17 +374,17 @@ def capture(
     check_run_id(run_id, no_commit=no_commit)  # refused before anything is written
     if note_type not in TYPES:
         # Guard before any type-keyed access — validate_note owns the E002
-        # message but runs after composition, which would KeyError first.
-        return _rejected(
-            validate_note(
-                {"title": title, "type": note_type, "created": "1970-01-01"},
-                body,
-                strict=True,
-                path=f"{slugify(title)}.md",
-            )
+        # message but runs after composition, which would KeyError first. No note
+        # has a place or a shape yet, so W109 and W103 say nothing here.
+        refused = validate_note(
+            {"title": title, "type": note_type, "created": "1970-01-01"},
+            body,
+            strict=True,
+            path=f"{slugify(title)}.md",
         )
+        return _rejected([f for f in refused if f.code not in ("W103", "W109")])
 
-    if note_type == "person" and asserted_by != "user":
+    if vocab_value(note_type) == "person" and asserted_by != "user":
         # #200 §2: what a note says about a person is the user's to assert, never an agent's inference.
         raise ScopeError("a person note is captured only with asserted_by: user")
     target_dir = resolve_target_dir(vault, note_type, project=project, fleet=fleet, kind=kind)

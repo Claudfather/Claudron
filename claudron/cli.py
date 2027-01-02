@@ -186,7 +186,7 @@ def _stage_or_warn(vault, paths: list[Path]) -> None:
     from .engine import stage_written
 
     for warning in stage_written(vault, paths):
-        print(f"warning: {warning.message}", file=sys.stderr)
+        print(f"warning: {_finding_text(warning)}", file=sys.stderr)
 
 
 def _uncommitted(root: Path) -> list[str] | None:
@@ -393,7 +393,7 @@ def cmd_status(args) -> int:
     elif not info["index_fresh"]:
         print("index: stale (will auto-rebuild on next lookup)", file=sys.stderr)
     for w in info["warnings"]:
-        print(f"warning: {w}", file=sys.stderr)
+        print(f"warning: {escape_controls(w)}", file=sys.stderr)
     return 0
 
 
@@ -407,6 +407,18 @@ def _print_withheld(count: int) -> None:
         drafts = "1 draft from a session or web page" if count == 1 else f"{count} drafts from sessions or web pages"
         sys.stdout.flush()  # the line belongs under the results, also when both streams share a pipe
         print(f"{drafts} not shown: --include-external", file=sys.stderr)
+
+
+def _print_row(text: str) -> None:
+    """One row of an answer on stdout, each control character in a title, tag, path or summary
+    written as its escape (:func:`claudron.sync.escape_controls`). JSON has them as written."""
+    print(escape_controls(text))
+
+
+def _finding_text(finding: Finding) -> str:
+    """A finding's message as one line of plain text. Only E004 keeps its line breaks and tabs:
+    it quotes the header it can't read."""
+    return finding.message if finding.code == "E004" else escape_controls(finding.message)
 
 
 def cmd_lookup(args) -> int:
@@ -477,10 +489,9 @@ def cmd_lookup(args) -> int:
         rel = r.doc.source_path.relative_to(vault.root)
         tags = f"  [{', '.join(r.doc.tags)}]" if r.doc.tags else ""
         label = _TRUST_LABEL.get(r.doc.trust, "")
-        line = f"  [{r.score:3d}] {r.doc.title:<40s} {rel}{tags}{label}"
-        print(escape_controls(line) if choosing else line)
+        _print_row(f"  [{r.score:3d}] {r.doc.title:<40s} {rel}{tags}{label}")
         if args.select is not None:
-            print("  " + escape_controls(_summary(r.doc.body)))
+            _print_row("  " + _summary(r.doc.body))
     _print_withheld(withheld)
     return 0
 
@@ -502,7 +513,7 @@ def cmd_related(args) -> int:
         _emit_json("related", {"note": path, "related": hits})
         return 0
     if not hits:
-        print(f"no notes linked to {path} (within {args.hops} hop(s))",
+        print(f"no notes linked to {escape_controls(path)} (within {args.hops} hop(s))",
               file=sys.stderr)
         return 0
     for h in hits:
@@ -510,8 +521,8 @@ def cmd_related(args) -> int:
         named = ", ".join(
             r["name"] if r["direction"] == h["direction"] else f"{r['name']} {r['direction']}"
             for r in h["relations"])
-        print(f"  {h['direction']:>5s}  {h['title'] or '?':<40s} {h['path']}"
-              + (f"  ({named})" if named else ""))
+        _print_row(f"  {h['direction']:>5s}  {h['title'] or '?':<40s} {h['path']}"
+                   + (f"  ({named})" if named else ""))
     return 0
 
 
@@ -533,14 +544,14 @@ def cmd_links(args) -> int:
             print(f"broken links ({len(report['broken'])}):")
             for b in report["broken"]:
                 named = f"  ({b['relation']})" if "relation" in b else ""
-                print(f"  [[{b['target']}]]  ← {b['src']}{named}")
+                _print_row(f"  [[{b['target']}]]  ← {b['src']}{named}")
         else:
             print("broken links: none")
     if show_orphans:
         if report["orphans"]:
             print(f"orphan notes ({len(report['orphans'])}) — nothing links here:")
             for p in report["orphans"]:
-                print(f"  {p}")
+                _print_row(f"  {p}")
         else:
             print("orphan notes: none")
     return 0
@@ -558,15 +569,15 @@ def cmd_promote(args) -> int:
         _emit_json("promote", result.to_dict(), result.errors or result.warnings or None)
         return 1 if result.action == "rejected" else 0
     for f in [*result.errors, *result.warnings]:  # W108: written, but the commit failed
-        print(f"[{f.code}] {f.severity} — {f.message}", file=sys.stderr)
+        print(f"[{f.code}] {f.severity} — {_finding_text(f)}", file=sys.stderr)
     if result.action == "rejected":
         return 1
     if result.action == "unchanged":
-        print(f"unchanged: {result.path} already at maturity '{result.to_maturity}'",
+        print(f"unchanged: {escape_controls(result.path)} already at maturity '{result.to_maturity}'",
               file=sys.stderr)
         return 0
-    print(f"{result.action}: {result.path}  "
-          f"{result.from_maturity or 'unrated'} → {result.to_maturity}  (by {actor})")
+    _print_row(f"{result.action}: {result.path}  "
+               f"{result.from_maturity or 'unrated'} → {result.to_maturity}  (by {actor})")
     return 0
 
 
@@ -580,7 +591,7 @@ def cmd_tags(args) -> int:
                                 "resolved": found})
         else:
             for t, c in found.items():
-                print(f"{t} → {c}" if c != t else t)
+                _print_row(f"{t} → {c}" if c != t else t)
         return 0
     usage: dict[str, int] = {}
     for entry in ensure_index(vault).get("entries", []):
@@ -594,13 +605,14 @@ def cmd_tags(args) -> int:
         print(f"no tag registry ({tags_mod.REGISTRY} in the shared tier); {len(usage)} tag(s) in use")
         return 0
     for t in data["tags"]:
-        print(f"  {t['name']:<32s} {t['count']:>4d}  {t['status']}" + (f" → {t['merged_into']}" if t["merged_into"] else ""))
+        _print_row(f"  {t['name']:<32s} {t['count']:>4d}  {t['status']}"
+                   + (f" → {t['merged_into']}" if t["merged_into"] else ""))
     for u in data["unregistered"]:
-        print(f"  unregistered: {u['tag']} ({u['count']})")
+        _print_row(f"  unregistered: {u['tag']} ({u['count']})")
     for n in data["noncanonical_in_use"]:
-        print(f"  in use as {n['tag']} ({n['count']}): canonical is {n['canonical']}")
+        _print_row(f"  in use as {n['tag']} ({n['count']}): canonical is {n['canonical']}")
     for problem in data["problems"]:
-        print(f"  problem: {problem}", file=sys.stderr)
+        print(f"  problem: {escape_controls(problem)}", file=sys.stderr)
     return 0
 
 
@@ -641,7 +653,7 @@ def cmd_subjects(args) -> int:
         _emit_json("subjects", {"type": note_type, "subjects": [s.as_dict() for s in found]})
         return 0
     for s in found:
-        print(f"  {_subject_line(s)}")
+        _print_row(f"  {_subject_line(s)}")
     return 0
 
 
@@ -652,7 +664,7 @@ def _subjects_since(as_json: bool, vault, note_type: str | None, found: list, si
                                 "subjects": [{**s.as_dict(), "created": day.isoformat()} for day, s in listed]})
         return 0
     for day, s in listed:
-        print(f"  created {day}  {_subject_line(s)}")
+        _print_row(f"  created {day}  {_subject_line(s)}")
     sys.stdout.flush()  # the notices below belong after the list, also when both streams share a pipe
     if not listed:
         print(f"no matching note has a created date on or after {since}", file=sys.stderr)
@@ -703,7 +715,7 @@ def cmd_resolve(args) -> int:
         print(f"no subject matches '{args.name}'", file=sys.stderr)
     for s in found:
         label = _TRUST_LABEL.get(s.trust, "")  # an unreviewed candidate is marked, as lookup marks it
-        print(f"  [{s.score:3d}] {s.title:<40s} {s.path}  ({s.match_type}){label}")
+        _print_row(f"  [{s.score:3d}] {s.title:<40s} {s.path}  ({s.match_type}){label}")
     return 0
 
 
@@ -711,7 +723,7 @@ def _amend_refused(args, message: str, request: object = None, path: Path | None
                    vault=None) -> int:
     """Exit 2 for a request ``amend`` refuses; with ``--json`` an envelope too, so a caller can tell a
     refused request (a taken alias, a note that isn't there) from a broken engine."""
-    print(message, file=sys.stderr)
+    print(escape_controls(message), file=sys.stderr)
     if vault is not None:
         run_id = (request.get("run_id") if isinstance(request, dict) else None) or args.run_id
         _log_unwritten(vault, run_id, "amend", "rejected", message)
@@ -747,8 +759,8 @@ def cmd_amend(args) -> int:
         _emit_json("amend", result.to_dict(), result.errors or result.warnings or None)
     else:
         for f in [*result.errors, *result.warnings]:
-            print(f"[{f.code}] {f.severity} — {f.message}", file=sys.stderr)
-        print(f"{result.action}: {result.path}" + (f"  ({result.outcome})" if result.outcome else ""))
+            print(f"[{f.code}] {f.severity} — {_finding_text(f)}", file=sys.stderr)
+        _print_row(f"{result.action}: {result.path}" + (f"  ({result.outcome})" if result.outcome else ""))
     return 1 if result.action == "rejected" else 0
 
 
@@ -757,7 +769,8 @@ def cmd_revert_run(args) -> int:
     try:
         result = revert_run(vault, args.run_id)
     except RunError as exc:
-        print(str(exc), file=sys.stderr)
+        # It can quote git over several lines: each is a line here too.
+        print("\n".join(map(escape_controls, str(exc).split("\n"))), file=sys.stderr)
         return 1
     if args.json:
         _emit_json("revert-run", result.to_dict())
@@ -802,7 +815,7 @@ def cmd_index(args) -> int:
         # second full walk of the vault.
         nav = write_navigation(vault, index=idx)
         for warning in nav.warnings:
-            print(f"warning: {warning}", file=sys.stderr)
+            print(f"warning: {escape_controls(warning)}", file=sys.stderr)
 
     if args.json:
         payload = {"entries": count, "rebuilt": rebuilt}
@@ -823,7 +836,7 @@ def cmd_index(args) -> int:
             # It opens with DIRECTORIES, a superset of the written/unchanged
             # counts, so no separate summary line is printed above it.
             for line in nav.bound_lines():
-                print(f"  {line}", file=sys.stderr)
+                print(f"  {escape_controls(line)}", file=sys.stderr)
     return 0
 
 
@@ -1119,7 +1132,7 @@ def _emit_write_result(args, result) -> int:
             )
         else:
             for f in result.errors:
-                print(f"[{f.code}] {f.severity} — {f.message}", file=sys.stderr)
+                print(f"[{f.code}] {f.severity} — {_finding_text(f)}", file=sys.stderr)
         return 1
 
     if args.json:
@@ -1137,12 +1150,12 @@ def _emit_write_result(args, result) -> int:
             result.warnings or None,
         )
     else:
-        print(f"{result.action}: {result.path}")
+        _print_row(f"{result.action}: {result.path}")
         for w in result.warnings:
             # stderr, not stdout: stdout carries the payload a caller parses.
-            print(f"[{w.code}] {w.severity} — {w.message}", file=sys.stderr)
+            print(f"[{w.code}] {w.severity} — {_finding_text(w)}", file=sys.stderr)
         if result.action.startswith("suggest_"):
-            print(result.reason, file=sys.stderr)
+            print(escape_controls(result.reason), file=sys.stderr)
             print("note: nothing written — this is a dedup suggestion, not a "
                   "save (re-run with --update or --force)", file=sys.stderr)
     return 0
@@ -1457,8 +1470,8 @@ def cmd_validate(args) -> int:
         return 1 if errors else 0
 
     for f in findings:
-        loc = f.path + (f":{f.line}" if f.line else "")
-        print(f"[{f.code}] {f.severity} {loc} — {f.message}")
+        loc = escape_controls(f.path) + (f":{f.line}" if f.line else "")
+        print(f"[{f.code}] {f.severity} {loc} — {_finding_text(f)}")
     print(
         f"{len(errors)} error(s), {len(warnings)} warning(s)"
         + (" [strict]" if strict else ""),
@@ -1509,14 +1522,14 @@ def cmd_doctor(args) -> int:
         print(f"hooks: {h['path']} — {what}"
               + ("" if h["declared"] else " (the default install target)"))
     for f in findings:
-        loc = f.path + (f":{f.line}" if f.line else "")
-        print(f"[{f.code}] {f.severity} {loc} — {f.message}")
+        loc = escape_controls(f.path) + (f":{f.line}" if f.line else "")
+        print(f"[{f.code}] {f.severity} {loc} — {_finding_text(f)}")
     for line in report.repairs:
         print(line, file=sys.stderr)
     if report.commit:
         c = report.commit
         print(f"committed: {c['message']}" if c["committed"] else
-              f"not committed ({c['error'] or 'not a git repository'})", file=sys.stderr)
+              f"not committed ({escape_controls(c['error'] or 'not a git repository')})", file=sys.stderr)
     warnings = len(findings) - len(errors)
     print(f"{len(errors)} error(s), {warnings} warning(s)", file=sys.stderr)
     if not report.fixed and report.fixable:

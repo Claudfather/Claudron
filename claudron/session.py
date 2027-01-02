@@ -524,7 +524,7 @@ def recall(
         # A person note put here by hand (W109) is still never a recall result (#200 §2).
         docs = (
             doc for doc in walk_knowledge_tier(member_dir, member_tier, vault.root)
-            if doc.note_type != "person" and not _is_doc_excluded(doc, as_of=effective_day)
+            if vocab_value(doc.note_type) != "person" and not _is_doc_excluded(doc, as_of=effective_day)
         )
         entries = sorted(
             (_entry(doc, vault) for doc in docs),
@@ -567,7 +567,7 @@ def recall(
                 continue
             if (question and result is not answer and result.doc.tier == "shared"
                     and is_reviewed(result.doc.maturity) and not _question_supported(terms, question, result)):
-                if len(held_back) < HELD_BACK_LIMIT and result.doc.note_type.lower() != "person":
+                if len(held_back) < HELD_BACK_LIMIT and vocab_value(result.doc.note_type) != "person":
                     entry = _entry(result.doc, vault)
                     held_back.append({key: entry[key] for key in ("title", "path", "summary")})
                 continue
@@ -624,7 +624,7 @@ def _about_me(vault: Vault, *, as_of: date) -> str | None:
     if has_conflict_markers(text):
         return None
     fm, body, _ = parse_note(text)
-    if fm is None or fm.get("type") != "person" or not is_reviewed(fm.get("maturity")):
+    if fm is None or vocab_value(fm.get("type")) != "person" or not is_reviewed(fm.get("maturity")):
         return None
     if _is_excluded(fm, as_of=as_of):
         return None
@@ -679,8 +679,9 @@ def _quoted_me(me: str | None) -> str | None:
 
 
 def _one_line(value: object) -> str:
-    """A value as one line of the brief: every run of whitespace, line breaks included, is one space."""
-    return " ".join(str(value if value is not None else "").split())
+    """A value as one line of the brief: every run of whitespace, line breaks included, is one space,
+    and every other control character is its escape (:func:`claudron.sync.escape_controls`)."""
+    return escape_controls(" ".join(str(value if value is not None else "").split()))
 
 
 def held_back_block(data: dict, before: str) -> str:
@@ -690,7 +691,7 @@ def held_back_block(data: dict, before: str) -> str:
     doesn't fit there is passed over, and a last line says how many were."""
     block, left = "", 0
     for note in data["held_back"]:
-        title, summary, path = (escape_controls(_one_line(note[key])) for key in ("title", "summary", "path"))
+        title, summary, path = (_one_line(note[key]) for key in ("title", "summary", "path"))
         longer = f"{block or HELD_BACK_HEADER}\n- **{_cut(title, _HELD_BACK_TITLE_CHARS)}** — {summary} `{path}`"
         if count_tokens("\n\n".join(part for part in (before, longer) if part)) > BRIEF_TOKEN_BUDGET:
             left += 1

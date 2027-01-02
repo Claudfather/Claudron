@@ -7,7 +7,7 @@ from pathlib import Path
 
 import yaml
 
-from .schema import _LOAD_ERRORS, _SchemaLoader, has_conflict_markers, split_fence
+from .schema import _LOAD_ERRORS, _SchemaLoader, has_conflict_markers, split_fence, vocab_value
 from .vault import Vault, is_vault_file, iter_markdown_files, note_tiers
 
 
@@ -44,7 +44,7 @@ def _assess(path: Path, effective_day: date, *, conventions: bool) -> tuple[str 
         fm = None
     if not isinstance(fm, dict):
         return None, ["invalid_frontmatter"]
-    if conventions or fm.get("type") == "person":
+    if conventions or vocab_value(fm.get("type")) == "person":
         return None, []
 
     status = fm.get("status")
