@@ -17,7 +17,7 @@ from dataclasses import asdict, dataclass, field
 from datetime import date, datetime
 
 from .knowledge import W_ALIAS_EXACT, W_TITLE_EXACT, _read_note, _score_index_entry, ensure_index
-from .schema import LOOKUP_EXCLUDED, _as_str_list, parse_note, slugify, trust_class
+from .schema import LOOKUP_EXCLUDED, _as_str_list, parse_note, slugify, trust_class, vocab_value
 from .vault import Vault
 
 #: A name whose slug is the note's slug (``api-guide`` ↔ ``API Guide``): under an
@@ -73,7 +73,7 @@ def _live(entries: list[dict], note_type: str | None, project: str | None = None
     """Index entries a fact could still be filed under: not archived or superseded, of the type
     (a memory home is a type), of the ``kind``, and (with ``project``) in the project tier asked."""
     return [e for e in entries if str(e.get("status")) not in LOOKUP_EXCLUDED
-            and (note_type is None or e.get("type") == note_type)
+            and (note_type is None or vocab_value(e.get("type")) == note_type)
             and (kind is None or slugify(str(e.get("kind", ""))) == slugify(kind))
             and (project is None or e.get("tier") == f"project:{project}")]
 

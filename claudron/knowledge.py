@@ -34,6 +34,7 @@ from .schema import (
     ladder_index,
     slugify,
     trust_class,
+    vocab_value,
 )
 from .vault import (
     SCHEMA_VERSION,
@@ -72,7 +73,7 @@ class KnowledgeDoc:
     @property
     def previewable(self) -> bool:
         """A reviewed lookup hit whose lifecycle permits an explicit preview."""
-        vocab = STATUS_VOCAB.get(self.note_type)
+        vocab = STATUS_VOCAB.get(vocab_value(self.note_type))
         if not vocab or not is_reviewed(self.maturity):
             return False
         status = self.status if self._status_declared else vocab["default"]
@@ -681,7 +682,7 @@ def lookup(
             continue
         if _is_excluded(entry, include_archived, include_expired, as_of=effective_day):
             continue
-        if entry.get("tier") == "personal" or entry.get("type") == "person":
+        if entry.get("tier") == "personal" or vocab_value(entry.get("type")) == "person":
             continue  # person notes are never search results (#200 §2), wherever one was put by hand
         if not include_external and trust_class(entry.get("maturity", ""), entry.get("source_type", "")) \
                 == "external":
@@ -713,7 +714,7 @@ def lookup(
         doc = _parse_doc(doc_path, entry.get("tier", "shared"), vault.root)
         # A warm index can still describe a note's old status or maturity.
         # Check the file we will actually return before accepting its score.
-        if doc is None or doc.note_type == "person" or _is_doc_excluded(
+        if doc is None or vocab_value(doc.note_type) == "person" or _is_doc_excluded(
             doc, include_archived, include_expired, as_of=effective_day,
         ):
             continue
@@ -733,7 +734,7 @@ def lookup(
         if tiers not in read:
             read[tiers] = _collect_all_docs(vault, project=project, fleet=fleet, restrict_tiers=restrict_tiers)
         for doc in read[tiers]:
-            if doc.note_type == "person" or _is_doc_excluded(
+            if vocab_value(doc.note_type) == "person" or _is_doc_excluded(
                 doc, include_archived, include_expired, as_of=effective_day,
             ):
                 continue

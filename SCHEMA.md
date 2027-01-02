@@ -54,8 +54,9 @@ read class:
 | `draft` | `maturity: draft`, authored: any `source_type` but `url` and `session`, or none |
 | `external` | `source_type` `url` or `session`, unless `maturity` is verified or canonical |
 
-`maturity` and `source_type` are read the same however they are cased or
-spaced: `Draft`, `draft ` and `DRAFT` are one value. Unknown and malformed
+`type`, `maturity` and `source_type` are read the same however they are cased
+or spaced: `Draft`, `draft ` and `DRAFT` are one value. `validate` still names
+a `type` in another spelling as unknown (E002). Unknown and malformed
 maturities count as unrated and never establish review. Promoting a note
 to verified or canonical makes it trusted whatever its origin. Promoting to
 the current rung leaves the note and its review stamps unchanged.
