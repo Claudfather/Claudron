@@ -435,7 +435,7 @@ class TestHeldBack:
     @pytest.mark.parametrize("maturity,extra", [
         ("draft", ""), ("verified", "status: stale\n"), ("verified", "status: superseded\n"),
         ("verified", "status: archived\n"), ("verified", "expires: 2026-01-01\n"),
-        ("verified", "type: person\nasserted_by: user\n"),
+        ("verified", "type: person\nasserted_by: user\n"), ("verified", "type: Person\nasserted_by: user\n"),
     ])
     def test_only_a_reviewed_current_note_is_shown(self, empty_vault, capsys, maturity, extra):
         _held(empty_vault, "reader", self.TITLE, self.BODY, maturity=maturity, extra=extra)
@@ -486,9 +486,44 @@ class TestHeldBack:
         while count_tokens(f"{brief}\n\n{whole}") > BRIEF_TOKEN_BUDGET:
             brief = brief[:-1]
         assert held_back_block({"held_back": [note, note, note]}, brief) == whole
-        assert held_back_block({"held_back": [note, note, note]}, brief + "xxx") == whole.rsplit("\n", 1)[0]
-        assert held_back_block({"held_back": [note]}, "x" * 4 * BRIEF_TOKEN_BUDGET) == ""
-        assert held_back_block({"held_back": []}, "") == ""
+        assert held_back_block({"held_back": [note, note, note]}, brief + "xxx") == (
+            whole.rsplit("\n", 1)[0] + "\n1 more note may answer your question but doesn't fit here: --json shows it.")
+        assert held_back_block({"held_back": []}, "x" * 4 * BRIEF_TOKEN_BUDGET) == ""
+
+    def test_with_no_room_at_all_one_line_says_how_many(self, empty_vault, capsys):
+        for name in ("counter", "workshop"):
+            _held(empty_vault, name, f"Reset the card reader in the {name}", self.BODY)
+        (empty_vault / "_shared/CONVENTIONS.md").write_text(
+            "---\ntitle: House rules\ntype: knowledge\nstatus: current\nmaturity: verified\n---\n\n"
+            + "Close the till before you leave the shop.\n" * (BRIEF_TOKEN_BUDGET // 8))
+        out, err = self._plain(empty_vault, self.QUERY, capsys)
+        assert out.endswith("\n\n2 more notes may answer your question but don't fit here: --json shows them.\n")
+        assert "card reader" not in out and self.HEADER not in out and err == ""
+
+    def test_a_note_that_does_not_fit_makes_way_for_the_next(self):
+        from claudron.session import held_back_block
+
+        note = {"title": "Card reader", "path": "_shared/knowledge/reader.md", "summary": self.BODY}
+        deep = {**note, "path": "_shared/knowledge/" + "drawer/" * BRIEF_TOKEN_BUDGET + "reader.md"}
+        assert held_back_block({"held_back": [deep, note]}, "") == (
+            held_back_block({"held_back": [note]}, "")
+            + "\n1 more note may answer your question but doesn't fit here: --json shows it.")
+
+    def test_a_long_title_is_cut(self, empty_vault, capsys):
+        from claudron.session import SUMMARY_CUT_MARK
+
+        long = "How to reset the card reader " + "and the till " * 200
+        _held(empty_vault, "reader", long, self.BODY)
+        path = _held(empty_vault, "short", self.TITLE, self.BODY)
+        lines = self._plain(empty_vault, self.QUERY, capsys)[0].splitlines()
+        assert len(lines) == 3 and f"- **{self.TITLE}** \u2014 {self.BODY} `{path}`" in lines
+        cut = next(line for line in lines if SUMMARY_CUT_MARK in line).split("**")[1]
+        assert 70 < len(cut) <= 80 and cut[-1] == SUMMARY_CUT_MARK and long.startswith(f"{cut[:-1]} ")
+
+    def test_it_is_printed_as_plain_text(self, empty_vault, capsys):
+        path = _held(empty_vault, "reader", f"\x1b[1m {self.TITLE}\x07", "Hold the \x07power key.")
+        out, _ = self._plain(empty_vault, self.QUERY, capsys)
+        assert out == f"{self.HEADER}\n- **\\x1b[1m {self.TITLE}\\x07** \u2014 Hold the \\x07power key. `{path}`\n"
 
     def test_the_brief_at_a_sessions_start_never_has_it(self, empty_vault, monkeypatch):
         from claudron import hooks

@@ -23,6 +23,7 @@ from .knowledge import (
     _terms, _words, fenced_lines, lookup, walk_knowledge_tier,
 )
 from .schema import MATURITY_VALUES, count_tokens, has_conflict_markers, is_reviewed, parse_note, vocab_value
+from .sync import escape_controls
 from .vault import PERSONAL_HUB, Vault, _is_identity_root, is_vault_file, read_vault_text
 
 # Whole-brief hard cap, in schema.count_tokens's unit and checked on the brief as it is
@@ -55,8 +56,10 @@ SUMMARY_CUT_MARK = "\u2026"
 # don't become a dead inbox; capped and labelled so they can't crowd out or
 # pass for what a person has reviewed.
 UNVERIFIED_LIMIT = 3
-#: How many reviewed notes that a question left out are shown after the answers, and the line above them.
+#: How many reviewed notes that a question left out are shown after the answers, how much of
+#: each title, and the line above them.
 HELD_BACK_LIMIT = 3
+_HELD_BACK_TITLE_CHARS = 80
 HELD_BACK_HEADER = "Perhaps, not confirmed as an answer to your question:"
 UNVERIFIED_HEADER = "## Unverified (not yet reviewed)"
 UNVERIFIED_NOTE = (
@@ -564,7 +567,7 @@ def recall(
                 continue
             if (question and result is not answer and result.doc.tier == "shared"
                     and is_reviewed(result.doc.maturity) and not _question_supported(terms, question, result)):
-                if len(held_back) < HELD_BACK_LIMIT:
+                if len(held_back) < HELD_BACK_LIMIT and result.doc.note_type.lower() != "person":
                     entry = _entry(result.doc, vault)
                     held_back.append({key: entry[key] for key in ("title", "path", "summary")})
                 continue
@@ -683,15 +686,21 @@ def _one_line(value: object) -> str:
 def held_back_block(data: dict, before: str) -> str:
     """The held-back notes as lines of their own, or "". `recall` prints them after
     ``before`` (the brief) and never in it: they are no answers, and a snapshot
-    compares briefs. They take only the room the brief leaves in its budget."""
-    block = ""
+    compares briefs. They take only the room the brief leaves in its budget. A note that
+    doesn't fit there is passed over, and a last line says how many were."""
+    block, left = "", 0
     for note in data["held_back"]:
-        title, summary, path = (_one_line(note[key]) for key in ("title", "summary", "path"))
-        longer = f"{block or HELD_BACK_HEADER}\n- **{title}** — {summary} `{path}`"
+        title, summary, path = (escape_controls(_one_line(note[key])) for key in ("title", "summary", "path"))
+        longer = f"{block or HELD_BACK_HEADER}\n- **{_cut(title, _HELD_BACK_TITLE_CHARS)}** — {summary} `{path}`"
         if count_tokens("\n\n".join(part for part in (before, longer) if part)) > BRIEF_TOKEN_BUDGET:
-            break
-        block = longer
-    return block
+            left += 1
+        else:
+            block = longer
+    if not left:
+        return block
+    more = ("1 more note may answer your question but doesn't fit here: --json shows it." if left == 1 else
+            f"{left} more notes may answer your question but don't fit here: --json shows them.")
+    return f"{block}\n{more}" if block else more
 
 
 def render_brief(data: dict) -> str:

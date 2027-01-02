@@ -926,8 +926,12 @@ vendor source; support for unobserved events is not promised by this snippet.
     Without `--json`, `recall` prints them after the brief, or alone when there
     is nothing else to print. First comes the line
     "Perhaps, not confirmed as an answer to your question:", then one line
-    for each with title, summary and path, folded and cut as in the brief. They
-    take only the room that the brief leaves in its budget.
+    for each with title, summary and path, folded as in the brief. A title
+    has at most 80 characters there. The notes take only the room that the
+    brief leaves in its budget. One that doesn't fit is passed over for the
+    next, and a last line says how many were, for example "2 more notes may
+    answer your question but don't fit here: --json shows them." That line is
+    printed even when the budget is spent.
     They are no part of the brief: a session's brief never has them, and they
     can't change a snapshot receipt. They are no answers either, so open the
     note before you use it.

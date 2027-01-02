@@ -290,8 +290,8 @@ claudron lookup --json "connection pooling"
   appear even with no matching notes; unreviewed conventions are identified
   without their body. Drafts appear in an Unverified section without their
   bodies. After the brief, up to three reviewed notes can follow that recall held
-  back from its answers, each with its title, summary and path. Open such a note
-  before you use it.
+  back from its answers, each with its title, summary and path, and a line that
+  says how many had no room there. Open such a note before you use it.
   See the [trust-aware read contract](../specs/CLI_CONTRACT.md#command-specific-contracts).
 - **`lookup --json`** emits the standard envelope with `data.results`. Use this
   when you need scores, paths, or your own ranking.

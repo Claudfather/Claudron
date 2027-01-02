@@ -417,6 +417,21 @@ class TestWithheldExternal:
             shown = self._lookup(empty_vault, capsys, "--limit", str(limit), "--include-external")[2]
             assert data["external_withheld"] == withheld == len(shown["results"]) - len(data["results"])
 
+    @pytest.mark.parametrize("words", [("rate", "limits"), ("counter",)])
+    def test_the_vault_is_read_once_for_both(self, empty_vault, capsys, monkeypatch, words):
+        from claudron import knowledge
+
+        _note(empty_vault, "ours", "Rate limits", maturity="verified", body="Ask at the counter.")
+        _note(empty_vault, "hidden", "Rate limits seen", maturity="draft", source_type="session",
+              body="Ask at the counter.")
+        seen = []
+        for name in ("ensure_index", "_collect_all_docs"):
+            real = getattr(knowledge, name)
+            monkeypatch.setattr(knowledge, name, lambda *a, _n=name, _r=real, **k: seen.append(_n) or _r(*a, **k))
+        assert main(["--vault", str(empty_vault), "lookup", *words]) == 0
+        out, err = capsys.readouterr()
+        assert "ours.md" in out and err.startswith("1 draft ") and sorted(seen) == sorted(set(seen))
+
     def test_choices_stay_as_they_are(self, empty_vault, capsys):
         _note(empty_vault, "ours", "Rate limits", maturity="verified")
         _note(empty_vault, "hidden", "Rate limits seen", maturity="draft", source_type="session")

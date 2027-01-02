@@ -642,6 +642,7 @@ def lookup(
     tier_b: bool = True,
     include_external: bool = False,
     as_of: date | None = None,
+    read: dict | None = None,
 ) -> list[KnowledgeResult]:
     """Search vault knowledge. Returns ranked results.
 
@@ -655,10 +656,15 @@ def lookup(
     body scan. Hot-path callers (recall at every SessionStart) use it for
     implicit queries where an O(vault) scan would mostly be discarded. A
     restricted search opens matches only from the shared and selected tiers.
-    A limit of None returns all eligible matches.
+    A limit of None returns all eligible matches. Searches that follow each other
+    can share ``read``, an empty dict at first: it keeps the index and the notes
+    of the full-text fallback, so the next one doesn't collect them again.
     """
     effective_day = as_of or date.today()
-    index = ensure_index(vault)
+    read = {} if read is None else read
+    if "index" not in read:
+        read["index"] = ensure_index(vault)
+    index = read["index"]
 
     # ── Tier A: index-based scoring ──
     results: list[KnowledgeResult] = []
@@ -723,7 +729,10 @@ def lookup(
     # ── Tier B: full-text fallback ──
     if weights and tier_b and best_a_score < TIER_A_THRESHOLD:
         result_by_path = {r.doc.source_path: r for r in results}
-        for doc in _collect_all_docs(vault, project=project, fleet=fleet, restrict_tiers=restrict_tiers):
+        tiers = (project, fleet, restrict_tiers)
+        if tiers not in read:
+            read[tiers] = _collect_all_docs(vault, project=project, fleet=fleet, restrict_tiers=restrict_tiers)
+        for doc in read[tiers]:
             if doc.note_type == "person" or _is_doc_excluded(
                 doc, include_archived, include_expired, as_of=effective_day,
             ):
@@ -752,14 +761,15 @@ def lookup(
     return results[:limit]
 
 
-def external_withheld(query: str, vault: "Vault", **search) -> int:
+def external_withheld(query: str, vault: "Vault", *, read: dict, **search) -> int:
     """How many external drafts the same :func:`lookup` would add with ``include_external``,
-    within its limit: matches left out for that reason alone. A second search, made only
+    within its limit: matches left out for that reason alone. Ranked a second time, since
+    such a draft can change the others' scores, from what that lookup has ``read``, and only
     when the index lists such a draft."""
-    entries = ensure_index(vault).get("entries", [])
+    entries = read["index"].get("entries", [])
     if not any(trust_class(e.get("maturity", ""), e.get("source_type", "")) == "external" for e in entries):
         return 0
-    return sum(hit.doc.trust == "external" for hit in lookup(query, vault, include_external=True, **search))
+    return sum(hit.doc.trust == "external" for hit in lookup(query, vault, include_external=True, read=read, **search))
 
 
 def _rank_key(maturity: str, source_type: str, score: int, tier: str, path: str, exact_paths: set[str]) -> tuple:

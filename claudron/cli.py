@@ -423,9 +423,10 @@ def cmd_lookup(args) -> int:
         "include_archived": args.include_archived,
         "include_expired": args.include_expired,
     }
-    results = lookup(query, vault, restrict_tiers=choosing, include_external=args.include_external, **search)
+    read: dict = {}  # both searches rank what the first one reads
+    results = lookup(query, vault, restrict_tiers=choosing, include_external=args.include_external, read=read, **search)
     # A number and never a title: nobody reviewed them. --choices and --select refuse the flag.
-    withheld = 0 if choosing or args.include_external else external_withheld(query, vault, **search)
+    withheld = 0 if choosing or args.include_external else external_withheld(query, vault, read=read, **search)
     count = {} if choosing else {"external_withheld": withheld}
 
     if choosing:
