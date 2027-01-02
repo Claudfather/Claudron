@@ -409,6 +409,12 @@ def _print_withheld(count: int) -> None:
         print(f"{drafts} not shown: --include-external", file=sys.stderr)
 
 
+def _print_row(text: str) -> None:
+    """One row of an answer on stdout, each control character in a title, tag, path or summary
+    written as its escape (:func:`claudron.sync.escape_controls`). JSON has them as written."""
+    print(escape_controls(text))
+
+
 def cmd_lookup(args) -> int:
     choosing = args.choices or args.select is not None
     if choosing and (args.limit < 1 or args.include_archived or args.include_expired or args.include_external):
@@ -477,10 +483,9 @@ def cmd_lookup(args) -> int:
         rel = r.doc.source_path.relative_to(vault.root)
         tags = f"  [{', '.join(r.doc.tags)}]" if r.doc.tags else ""
         label = _TRUST_LABEL.get(r.doc.trust, "")
-        line = f"  [{r.score:3d}] {r.doc.title:<40s} {rel}{tags}{label}"
-        print(escape_controls(line) if choosing else line)
+        _print_row(f"  [{r.score:3d}] {r.doc.title:<40s} {rel}{tags}{label}")
         if args.select is not None:
-            print("  " + escape_controls(_summary(r.doc.body)))
+            _print_row("  " + _summary(r.doc.body))
     _print_withheld(withheld)
     return 0
 
@@ -510,8 +515,8 @@ def cmd_related(args) -> int:
         named = ", ".join(
             r["name"] if r["direction"] == h["direction"] else f"{r['name']} {r['direction']}"
             for r in h["relations"])
-        print(f"  {h['direction']:>5s}  {h['title'] or '?':<40s} {h['path']}"
-              + (f"  ({named})" if named else ""))
+        _print_row(f"  {h['direction']:>5s}  {h['title'] or '?':<40s} {h['path']}"
+                   + (f"  ({named})" if named else ""))
     return 0
 
 
@@ -641,7 +646,7 @@ def cmd_subjects(args) -> int:
         _emit_json("subjects", {"type": note_type, "subjects": [s.as_dict() for s in found]})
         return 0
     for s in found:
-        print(f"  {_subject_line(s)}")
+        _print_row(f"  {_subject_line(s)}")
     return 0
 
 
@@ -652,7 +657,7 @@ def _subjects_since(as_json: bool, vault, note_type: str | None, found: list, si
                                 "subjects": [{**s.as_dict(), "created": day.isoformat()} for day, s in listed]})
         return 0
     for day, s in listed:
-        print(f"  created {day}  {_subject_line(s)}")
+        _print_row(f"  created {day}  {_subject_line(s)}")
     sys.stdout.flush()  # the notices below belong after the list, also when both streams share a pipe
     if not listed:
         print(f"no matching note has a created date on or after {since}", file=sys.stderr)
@@ -703,7 +708,7 @@ def cmd_resolve(args) -> int:
         print(f"no subject matches '{args.name}'", file=sys.stderr)
     for s in found:
         label = _TRUST_LABEL.get(s.trust, "")  # an unreviewed candidate is marked, as lookup marks it
-        print(f"  [{s.score:3d}] {s.title:<40s} {s.path}  ({s.match_type}){label}")
+        _print_row(f"  [{s.score:3d}] {s.title:<40s} {s.path}  ({s.match_type}){label}")
     return 0
 
 

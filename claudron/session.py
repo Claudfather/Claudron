@@ -679,8 +679,9 @@ def _quoted_me(me: str | None) -> str | None:
 
 
 def _one_line(value: object) -> str:
-    """A value as one line of the brief: every run of whitespace, line breaks included, is one space."""
-    return " ".join(str(value if value is not None else "").split())
+    """A value as one line of the brief: every run of whitespace, line breaks included, is one space,
+    and every other control character is its escape (:func:`claudron.sync.escape_controls`)."""
+    return escape_controls(" ".join(str(value if value is not None else "").split()))
 
 
 def held_back_block(data: dict, before: str) -> str:
@@ -690,7 +691,7 @@ def held_back_block(data: dict, before: str) -> str:
     doesn't fit there is passed over, and a last line says how many were."""
     block, left = "", 0
     for note in data["held_back"]:
-        title, summary, path = (escape_controls(_one_line(note[key])) for key in ("title", "summary", "path"))
+        title, summary, path = (_one_line(note[key]) for key in ("title", "summary", "path"))
         longer = f"{block or HELD_BACK_HEADER}\n- **{_cut(title, _HELD_BACK_TITLE_CHARS)}** — {summary} `{path}`"
         if count_tokens("\n\n".join(part for part in (before, longer) if part)) > BRIEF_TOKEN_BUDGET:
             left += 1

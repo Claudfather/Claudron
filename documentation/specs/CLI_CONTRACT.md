@@ -42,6 +42,13 @@ context (E2 `recall`), so a stray progress line on stdout becomes garbage in
 a session brief. A parametrized channel-discipline test enforces this across
 the command table.
 
+A line that `lookup`, `related`, `subjects`, `resolve` or `recall` prints for a
+note, in a session's brief too, is plain text: a control character in the
+note's title, or in anything else of the note on that line, is written as its
+escape (`\x1b`, `\r`, `\n`). That means Unicode category Cc and the line and
+paragraph separators (`\u2028`). `recall` and a brief print a space for a line
+break or a tab. `--json` gives each value as the note has it.
+
 ## `--json` envelope
 
 One shape, every command:
